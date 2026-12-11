@@ -354,7 +354,8 @@ that password:
   no drive and no serial console, so `enroll.txt` can't be opened by double-
   clicking. To edit it, hold **A** while plugging it in and let go once the
   drive appears. `boot.py` only checks this at power-on: unplug and plug back
-  in after changing the setting.
+  in after changing the setting. The drive stays hidden even if `enroll.txt`
+  has a mistake elsewhere; hold **A** to get it back and fix it.
 - **Lock it away** when it's not in use, and change the password if it goes
   missing. Someone with the stick and the right tools can still read its
   memory; hiding the drive only stops casual reading.

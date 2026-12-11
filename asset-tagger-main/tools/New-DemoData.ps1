@@ -25,7 +25,7 @@ function Write-Csv([string]$Name, [string]$Header, $Rows) {
 $script:Clock = $null
 function At([string]$Utc) { $script:Clock = [datetime]::ParseExact($Utc, 'yyyy-MM-dd HH:mm', $null); Now }
 function Next([int]$Seconds) { $script:Clock = $script:Clock.AddSeconds($Seconds); Now }
-function Now { $script:Clock.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+function Now { $script:Clock.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) }
 
 if (-not (Test-Path -LiteralPath $OutDir)) { $null = New-Item -ItemType Directory -Path $OutDir -Force }
 

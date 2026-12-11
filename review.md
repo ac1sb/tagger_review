@@ -93,24 +93,28 @@ The station's own files are written with a BOM, so they read back correctly. Exp
 
 **10. The station lock doesn't work across PCs on a synced folder.**
 `08-WindowBase.ps1`, `Lock-Station`; README "Safeguards".
-**Status: mitigated.** The README now limits the lock claim to SMB shares and says to keep `data\` out of synced folders. At start-up a **RECORDS IN A SYNCED FOLDER** banner warns when `data\` is in Google Drive, OneDrive or Dropbox (`Get-SyncedFolderName`).
+**Status: fixed as far as a synced folder allows.** The README limits the lock claim to SMB shares and says to keep `data\` out of synced folders. At start-up a **RECORDS IN A SYNCED FOLDER** banner warns when `data\` is in Google Drive, OneDrive or Dropbox (`Get-SyncedFolderName`). In that case the station also keeps `data\station.alive` (PC, user, UTC time; rewritten every minute, removed on close), and `Lock-Station` refuses to start when another PC's file is under 3 minutes old. This only works once the sync app has copied the file across, so two PCs opened within a minute of each other can still both start.
 The README and the code comment both say a second copy "on another PC pointed at the same folder" is refused. That holds for an SMB share, but **not** for Google Drive, OneDrive or Dropbox: sync clients don't carry over open file handles. Two PCs whose `data\` lives in a synced folder can both start, hand out the same asset IDs, and make the sync client create conflicting copies of `assignments.csv`.
 This is Low, not Medium, because the README's setup keeps `data\` on local disk and only the *backups* go to Drive. It only bites if someone puts the whole station folder in Drive to share it between PCs, which the "another PC" wording invites.
 *Fix:* say in the README and Help that the records must be on local disk or an SMB share, never a synced folder. Also warn at startup if `AssignPath` is inside My Drive or OneDrive; the path checks in `Get-SyncClientProblem` already do this matching.
 
 **11. Sync students from Google only accepts all-digit student IDs.**
+**Status: fixed.** New setting `GoogleStudentIdPattern` (default `^\d+$`, so nothing changes unless it is set). Digits-only stays the default because staff accounts in a student OU would match the looser roster pattern. The sync's confirmation message now says why accounts were left out and names the setting. README updated.
 `17-Google.ps1` (the users sync loop): `if ($a.Id -notmatch '^\d+$' ...) { $other++; continue }`.
 The README documents this as the rule ("a user is a student when the email is `<digits>@<student domain>`"), so it is intended, not a bug. It is still inconsistent with `StudentIdPattern`, which the roster import uses and which allows letters, `.`, `_` and `-`. A district with IDs like `S12345` would get an empty roster from Google, with every student counted as "not a student", while a file import of the same roster works.
 *Fix:* filter with `$cfg.StudentIdPattern` (or a separate setting), or at least say in the sync's confirmation message why accounts were left out.
 
 **12. An unguarded `Substring(0, 10)` can crash the Replace a label dialog.**
+**Status: fixed.** Length is checked first. Covered by `RecordSafetyTest.ps1`.
 `04-Devices.ps1:57`: `"$($script:AssignedAt[$known])".Substring(0, 10)` throws if the log row's timestamp is empty or short (for example a hand-edited row). Every other call site checks `.Length -ge 10` first. Do the same here.
 
 **13. Timestamps are formatted with the current culture.**
+**Status: fixed.** All 20 calls now pass `InvariantCulture`. Times only shown on screen are still in the PC's own format, which is intended. Covered by `RecordSafetyTest.ps1` (a culture with `.` as the time separator).
 There are 18 places that call `[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')` with no culture. In .NET custom formats, `:` is the *culture's* time separator, so on a PC whose culture uses another separator the log gets timestamps the record check (which parses with InvariantCulture) reports as "not a date".
 *Fix:* add a `Get-UtcStamp` helper that passes `[CultureInfo]::InvariantCulture` and use it everywhere.
 
 **14. Replaying a `Void` row clears the serial index by the row's serial.**
+**Status: fixed.** A `Void` removes only serial index entries that point at its own ID: the row's serial, and the serial the ID was actually on. An `Assigned` row with no `Void` before it also drops the ID's previous serial from the index. Covered by `RecordSafetyTest.ps1`.
 `02-Records.ps1`, `Initialize-Data`, `'Void'` branch: `AssignedBySerial.Remove($r.Serial)`. If that serial has since been paired with another asset ID (a log edited by hand, or an `Assigned` with no `Void` before it), that other pairing's index is lost.
 *Fix:* only remove when `AssignedBySerial[$r.Serial] -eq $r.AssetID`.
 
@@ -119,18 +123,22 @@ There are 18 places that call `[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ
 `Read-ExcelFile` releases `$excel` but not `$wb`, `$ws` or `$used`, so `EXCEL.EXE` can stay running in the background after an import. Release each object in reverse order, then call `[GC]::Collect(); [GC]::WaitForPendingFinalizers()`.
 
 **16. `-TestTemplate` measures against the active profile's object names, not the template being tested.**
+**Status: fixed.** The configured name is used only when the tested template has it; otherwise the serial barcode is found with `Find-ObjectByRole` on the template's own names. Not run here: it needs Windows.
 `Scan-And-Print.ps1` (`$b.Name -eq "$($cfg.SerialBarcodeObjectName)"`). When the tested `.lbx` uses different names, the serial barcode is sized with the asset-ID sample. Use `Find-ObjectByRole` on the tested template's own names.
 
 **17. `Invoke-TagScan` doesn't stop a scan while a hand-typed serial is being confirmed.**
+**Status: fixed.** The flag is now cleared in a `finally` around `Invoke-Scan`.
 This is a UX note, not a confirmed bug: `Confirm-TypedSerial` is modal, so it's fine as written. But `$script:LastEntryTyped` is a module-level flag set in the KeyDown handler and cleared after `Invoke-Scan`. If an exception escapes `Invoke-Scan`, the flag stays `$true` and the next *scanned* serial is treated as typed. Clear it in a `finally`.
 
 ### Enroll stick (`enroll-stick/`)
 
 **18. `boot.py` shows the drive whenever `enroll.txt` has any error, even with `hide_drive = yes`.**
+**Status: fixed.** With `hide_drive = yes` the drive is hidden even when the file has mistakes; holding A still brings it back. The drive is left showing only when the file can't be read at all or button A's pin doesn't exist, since A couldn't bring it back then. Tests updated (61 pass). The stick's README says so.
 `hide = cfg.setting_bool('hide_drive') and not cfg.errors`. A typo anywhere in a file that also holds a password makes the drive, and the password, readable by anyone who plugs the stick in. That is deliberate ("so it can be fixed"), but it's the wrong default for the case `hide_drive` exists for. Button A held at plug-in already lets the owner fix the file.
 *Fix:* hide whenever `hide_drive` is on, whatever the errors are. Also consider forcing it on when `es.secrets_typed(cfg)` finds anything.
 
 **19. A failed step can leave modifier keys held down.**
+**Status: fixed.** `Keys.press` releases in a `finally`, and the `release_all` in `main()`'s `except` has its own `try`.
 In `code.py`, `main()` calls `keys.kbd.release_all()` in the `except`. If that also raises (USB detached mid-run), the loop dies. Wrap it in its own `try`. `Keys.press` should also release in a `finally`.
 
 ---

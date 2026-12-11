@@ -170,9 +170,12 @@ class Keys:
 
     def press(self, keys):
         codes = [getattr(self.Keycode, k) for k in keys]
-        self.kbd.press(*codes)
-        time.sleep(0.05)
-        self.kbd.release_all()
+        try:
+            self.kbd.press(*codes)
+            time.sleep(0.05)
+        finally:
+            # Never leave Ctrl or Alt held down, even if the press failed.
+            self.kbd.release_all()
 
     def type(self, text, delay):
         for ch in text:
@@ -282,7 +285,10 @@ def main():
             light.set('green')
             screen.show('Done: ' + b.label, 'Runs this session: %d   %s' % (runs, menu), 'green')
         except Exception as e:
-            keys.kbd.release_all()
+            try:
+                keys.kbd.release_all()
+            except Exception:
+                pass      # USB gone mid-run: nothing to release, keep going
             light.set('red')
             screen.show('Stopped', str(e), 'red')
 

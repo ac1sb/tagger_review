@@ -981,7 +981,11 @@ folder would both start and hand out the same asset IDs, and the sync app
 would make conflicting copies of `assignments.csv`. Keep the records on the
 station's own disk (the default) or a network share; only `BackupFolder`
 belongs in Drive. The station warns at start-up when `data\` is inside My
-Drive, Google Drive or OneDrive.
+Drive, Google Drive, OneDrive or Dropbox. As a backstop it then also keeps a
+`station.alive` file in `data\` (PC, user, time; rewritten every minute and
+removed on close), and another PC that finds a fresh one (under 3 minutes
+old) is refused. That only works once the sync app has copied the file
+across, so it is no substitute for local records.
 
 **Record check.** `Get-RecordProblems` replays `assignments.csv` and
 `issues.csv` read-only (opened with sharing, parsed with TextFieldParser so
@@ -1316,8 +1320,11 @@ writing, it shows what it found and asks to confirm (see
 other way to fill `students.csv`. `Get-GoogleStudentList` lists users under
 each school's top OU in `schools.csv` (`users.list`,
 `query=orgUnitPath='<top>'`, which includes sub-OUs; paged by 500). A user is
-a student when the email is `<digits>@<student domain>` and it isn't
-suspended; the ID is the part before `@`. `Get-GoogleStudentSyncPlan` turns
+a student when the email is `<student ID>@<student domain>` and it isn't
+suspended; the ID is the part before `@`. By default a student ID here is
+digits only, so staff accounts in a student OU are left out; a district with
+IDs like `S12345` sets `GoogleStudentIdPattern` in `config.json` (e.g.
+`^S\\d+$`). `Get-GoogleStudentSyncPlan` turns
 them into rows (Grade from the OU via `schools.csv`, else the OU name, e.g.
 `9th Grade` -> `9`; Homeroom carried over from the current list) and runs them
 through `Get-RosterImportPlan -OuColumn OU`, so the file gains an `OU` column

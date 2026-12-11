@@ -15,6 +15,11 @@ $defaults = @{
     TypedKeyGapMs            = 45
     # What a student ID must look like for a roster import to accept it.
     StudentIdPattern         = '^[A-Za-z0-9][A-Za-z0-9._-]{2,24}$'
+    # Sync students from Google: which part before the @ makes an account a
+    # student's. Digits only by default, so staff accounts in a student OU
+    # (jsmith@...) are left out. A district with IDs like S12345 sets e.g.
+    # '^S\d+$'.
+    GoogleStudentIdPattern   = '^\d+$'
     AssignmentsCsv           = 'data\assignments.csv'
     AssetIdObjectName        = 'AssetID'
     AssetIdBarcodeObjectName = 'AssetIDBarcode'

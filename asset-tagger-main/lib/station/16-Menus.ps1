@@ -496,8 +496,16 @@ function Initialize-Ui {
     }
     # The records in a synced folder: station.lock can't keep a second PC out.
     $syncedBy = Get-SyncedFolderName (Split-Path -Parent $script:AssignPath)
+    if ($syncedBy -and $script:StationAliveOn -and -not $script:AliveTimer) {
+        # Keeps station.alive fresh, so another PC sharing the folder is
+        # refused (Lock-Station).
+        $script:AliveTimer = New-Object System.Windows.Forms.Timer
+        $script:AliveTimer.Interval = 60000
+        $script:AliveTimer.Add_Tick({ Write-StationAlive })
+        $script:AliveTimer.Start()
+    }
     if ($syncedBy) {
-        Set-Status 'RECORDS IN A SYNCED FOLDER' "The records ($(Split-Path -Parent $script:AssignPath)) are in a $syncedBy folder. $syncedBy does not pass file locks between PCs, so a second station using this folder would not be stopped and could hand out the same asset IDs. Move data\ to this PC's own disk (or a network share) and point config.json at it; keep only BackupFolder in $syncedBy." 'warn'
+        Set-Status 'RECORDS IN A SYNCED FOLDER' "The records ($(Split-Path -Parent $script:AssignPath)) are in a $syncedBy folder. $syncedBy does not pass file locks between PCs. A second PC is refused only once $syncedBy has copied this station's station.alive file across, so two PCs opened close together could still hand out the same asset IDs. Move data\ to this PC's own disk (or a network share) and point config.json at it; keep only BackupFolder in $syncedBy." 'warn'
     }
     # Avery labels carried over from the last session: say so, since they are
     # recorded as tagged but are not on paper yet.
@@ -773,6 +781,8 @@ $form.Add_FormClosing({
     $script:BackupTimer.Stop()
     $script:PrintTimer.Stop()
     $script:GoogleRetryTimer.Stop()
+    if ($script:AliveTimer) { $script:AliveTimer.Stop() }
+    Clear-StationAlive
     Invoke-BackupNow -Wait
     $null = Complete-RemoteBackup -WaitMs 15000
 })

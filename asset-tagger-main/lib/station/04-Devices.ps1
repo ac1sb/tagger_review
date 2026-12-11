@@ -54,7 +54,8 @@ function Get-ReplacementPlan {
 
     if ($asset -eq '') {
         if ($known) {
-            $at = if ($script:AssignedAt.ContainsKey($known)) { " on $("$($script:AssignedAt[$known])".Substring(0, 10))" } else { '' }
+            $when = if ($script:AssignedAt.ContainsKey($known)) { "$($script:AssignedAt[$known])" } else { '' }
+            $at = if ($when.Length -ge 10) { " on $($when.Substring(0, 10))" } else { '' }
             $plan.AssetId = $known; $plan.Action = 'print'; $plan.Kind = 'tagged here'
             $plan.Message = "Tagged here as $known$at. This prints a replacement - no new ID is used."
             return $plan
@@ -124,7 +125,7 @@ function Invoke-LabelReplacement {
         return @{ Main = 'DRY RUN'; Sub = "Would print $a for $s and record the pairing. Nothing printed and nothing recorded (DryRun is on in config.json)."; Kind = 'warn' }
     }
     $result = Invoke-PrintLabel $a $s
-    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     $suffix = if ("$Batch".Trim() -ne '') { " - $("$Batch".Trim())" } else { '' }
 
     # The ID as the pool spells it (a typed ID may differ in case).
@@ -339,7 +340,7 @@ function Invoke-Reassign {
     $script:AssignedBySerial.Remove($old) | Out-Null
     $script:AssignedById[$a]     = $s
     $script:AssignedBySerial[$s] = $a
-    $script:AssignedAt[$a]       = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $script:AssignedAt[$a]       = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     # Reprint a label... falls back to this when no tagged row is selected.
     $script:LastAssetId = $a
     $script:LastSerial  = $s
@@ -691,7 +692,7 @@ function Add-IssueRow {
     if (-not (Test-Path -LiteralPath $script:IssuePath)) {
         Set-Content -LiteralPath $script:IssuePath -Value 'AssetID,Serial,StudentID,StudentName,Action,TimestampUtc,Operator,Notes' -Encoding UTF8
     }
-    $f = @($AssetId, $Serial, $StudentId, $Name, $Action, [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'), $env:USERNAME, $Notes)
+    $f = @($AssetId, $Serial, $StudentId, $Name, $Action, [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture), $env:USERNAME, $Notes)
     Add-LogLines $script:IssuePath @((($f | ForEach-Object { ConvertTo-CsvField $_ }) -join ','))
     # Where the device belongs in Google Admin now (device-places.csv). This
     # never undoes the hand-out or check-in: issues.csv has it either way.
@@ -860,7 +861,7 @@ function Add-PlaceRow {
     if (-not (Test-Path -LiteralPath $script:PlacesPath)) {
         Set-Content -LiteralPath $script:PlacesPath -Value 'AssetID,Serial,StudentID,Action,School,Location,OU,TimestampUtc,Operator' -Encoding UTF8
     }
-    $at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     $f = @($AssetId, $Serial, $StudentId, $Action, $Place.School, $Place.Location, $Place.OU, $at, $env:USERNAME)
     Add-LogLines $script:PlacesPath @((($f | ForEach-Object { ConvertTo-CsvField ([string]$_) }) -join ','))
     $script:PlaceByAsset[[string]$AssetId] = @{ StudentId = $StudentId; Action = $Action; School = [string]$Place.School; Location = [string]$Place.Location; OU = [string]$Place.OU; At = $at }
@@ -963,7 +964,7 @@ function Set-DeviceStaging {
     if (-not (Test-Path -LiteralPath $script:StagingPath)) {
         Set-Content -LiteralPath $script:StagingPath -Value 'AssetID,Serial,School,TimestampUtc,Operator' -Encoding UTF8
     }
-    $at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $at = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     $lines = @(foreach ($a in $ids) {
         $sn = if ($script:AssignedById.ContainsKey($a)) { [string]$script:AssignedById[$a] } else { '' }
         (@($a, $sn, $n, $at, $env:USERNAME) | ForEach-Object { ConvertTo-CsvField ([string]$_) }) -join ','
@@ -1169,7 +1170,7 @@ function Invoke-Issue {
     $s = $Plan.Student; $a = $Plan.AssetId
     Add-IssueRow $a $Plan.Serial $s.Id $s.Name 'Issued' ("$Batch".Trim())
     $script:LastHandledId = $a   # the Manage button opens on this (20-Manage.ps1)
-    $script:IssuedByAsset[$a] = @{ StudentId = $s.Id; Name = $s.Name; At = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $script:IssuedByAsset[$a] = @{ StudentId = $s.Id; Name = $s.Name; At = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) }
     if ($script:FlaggedAssets) { $script:FlaggedAssets.Remove($a) | Out-Null }
     if ($script:ReturnedAssets) { $script:ReturnedAssets.Remove($a) | Out-Null }
     Update-RowContent $a
@@ -1294,7 +1295,7 @@ function Set-DeviceCondition {
     if ($cur -and $cur.Status -eq $Status) { throw "$a is already marked $((Get-ConditionLabel $Status).ToLowerInvariant())." }
     $wasOut = ($cur -and $cur.Status -eq 'NotCollected')
     $sn = [string]$script:AssignedById[$a]
-    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     if (-not (Test-Path -LiteralPath $script:ConditionPath)) {
         Set-Content -LiteralPath $script:ConditionPath -Value 'AssetID,Serial,Status,TimestampUtc,Operator,Notes' -Encoding UTF8
     }
@@ -1443,7 +1444,7 @@ function Invoke-UndoReturn {
     $lp = if ($script:PlaceByAsset) { $script:PlaceByAsset[$a] } else { $null }
     $was = if ($lp) { "$($lp.Location)" } else { $null }
     Add-IssueRow $a $sn $u.StudentId $u.Name 'Issued' $note -School $was
-    $script:IssuedByAsset[$a] = @{ StudentId = $u.StudentId; Name = $u.Name; At = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $script:IssuedByAsset[$a] = @{ StudentId = $u.StudentId; Name = $u.Name; At = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) }
     if ($script:ReturnedAssets) { $script:ReturnedAssets.Remove($a) | Out-Null }
     if ($script:FlaggedAssets) { $script:FlaggedAssets.Remove($a) | Out-Null }
     Update-RowContent $a

@@ -333,7 +333,7 @@ function Invoke-OldListImport {
     $src = [System.IO.Path]::GetFileName("$Source")
     if (${function:Invoke-Backup}) { try { $null = Invoke-Backup -Wait } catch { } }
     $nowD = [DateTime]::UtcNow
-    $now = $nowD.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $now = $nowD.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     # Every row this import writes carries its ID, so Undo last import can find them.
     $importId = $nowD.ToString('yyyyMMdd-HHmmss')
     $mark = "[import $importId]"
@@ -557,7 +557,7 @@ function Invoke-UndoImport($Plan) {
     $imp = $Plan.Import
     $mark = "[import $($imp.ImportId)]"
     if (${function:Invoke-Backup}) { try { $null = Invoke-Backup -Wait } catch { } }
-    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     $note = "import undone $mark"
     $iLines = @(foreach ($e in @($Plan.Return)) {
         (@($e.AssetId, $e.Serial, $e.StudentId, $e.Name, 'Returned', $now, $env:USERNAME, $note) | ForEach-Object { ConvertTo-CsvField $_ }) -join ','

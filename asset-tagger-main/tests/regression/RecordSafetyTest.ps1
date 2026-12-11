@@ -6,7 +6,9 @@
 #     temporary file and are never left half-written;
 #   - imported files are read in the encoding they were saved in;
 #   - numbers Excel shows with leading zeros keep them;
-#   - the pool lookup finds IDs whatever their case and follows a new pool.
+#   - the pool lookup finds IDs whatever their case and follows a new pool;
+#   - the low-severity fixes: Void replay, short timestamps, culture-proof
+#     timestamps, and station.alive for records in a synced folder.
 # Real station functions with the window stubbed out, in a temporary folder.
 $ErrorActionPreference = 'Stop'
 $App = if ($env:ASSET_TAGGER_TEST_APP) { $env:ASSET_TAGGER_TEST_APP } else { Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
@@ -21,7 +23,8 @@ function Get-FunctionText([string]$Text, [string]$Name) {
 }
 foreach ($fn in 'ConvertTo-CsvField', 'Format-AssignmentRow', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling',
                 'Write-TextFileAtomic', 'Read-TextFileAuto', 'Read-CsvRecords', 'Read-TabularFile', 'Format-CellValue', 'Get-AveryQueuedItem',
-                'Remove-AveryQueuedLabel', 'Invoke-Untag') {
+                'Remove-AveryQueuedLabel', 'Invoke-Untag', 'Initialize-Data', 'Get-CleanSerial', 'Get-ReplacementPlan',
+                'Get-StationAlivePath', 'Write-StationAlive', 'Get-OtherStationAlive', 'Clear-StationAlive') {
     . ([scriptblock]::Create((Get-FunctionText $src $fn)))
 }
 
@@ -134,6 +137,55 @@ try {
     Check '  and so is an ID added to it'                ((Get-PoolIndex 'X-3') -eq 2)
     $script:Pool = @('D-1', 'D-1', 'D-2')
     Check 'a repeated ID keeps its first place'          ((Get-PoolIndex 'D-1') -eq 0 -and (Get-PoolIndex 'D-2') -eq 2)
+
+    Write-Host "`n--- 6. low-severity fixes ---"
+    # A Void replayed for a serial that has since moved to another ID.
+    $cfg = @{ AssetIdColumn = 'AssetID'; SerialPattern = '^[A-Za-z0-9\-]{5,25}$'; StripPrefixes = @() }
+    $script:AssetCsvPath = Join-Path $Tmp 'asset_ids.csv'
+    $script:AssignPath = Join-Path $Tmp 'assignments.csv'
+    [IO.File]::WriteAllLines($script:AssetCsvPath, [string[]]@('AssetID', '4001', '4002', '4003'))
+    [IO.File]::WriteAllLines($script:AssignPath, [string[]]@('AssetID,Serial,Status,TimestampUtc,Operator,Notes',
+        '4001,SER-AAAA1,Assigned,2026-01-01T10:00:00Z,x,',
+        '4002,SER-AAAA1,Assigned,2026-01-01T10:05:00Z,x,',
+        '4001,SER-AAAA1,Void,2026-01-01T10:06:00Z,x,',
+        '4003,SER-BBBB2,Assigned,2026-01-01T10:07:00Z,x,',
+        '4003,SER-CCCC3,Assigned,2026-01-01T10:08:00Z,x,'))
+    $script:AssignedById = @{}; $script:AssignedBySerial = @{}; $script:AssignedAt = @{}; $script:ReprintBySerial = @{}
+    $script:Queue = New-Object Collections.ArrayList; $script:OldByAsset = @{}
+    Initialize-Data
+    Check 'a Void keeps a serial that moved to another ID' ($script:AssignedBySerial['SER-AAAA1'] -eq '4002' -and -not $script:AssignedById.ContainsKey('4001')) "$($script:AssignedBySerial['SER-AAAA1'])"
+    Check 'a re-Assigned ID drops its old serial'      (-not $script:AssignedBySerial.ContainsKey('SER-BBBB2') -and $script:AssignedBySerial['SER-CCCC3'] -eq '4003')
+    Check 'the pool loads in order, unused IDs queued'  ((@($script:Pool) -join ',') -eq '4001,4002,4003' -and ($script:Queue -join ',') -eq '4001')
+
+    # A replacement label for a device whose tagged time is short or empty.
+    $script:AssignedAt['4002'] = ''
+    $plan = Get-ReplacementPlan -RawSerial 'SER-AAAA1'
+    Check 'a missing tagged time does not crash Replace' ($plan.Action -eq 'print' -and $plan.Message -notmatch ' on ') $plan.Message
+    $script:AssignedAt['4002'] = '2026-01-01T10:05:00Z'
+    $plan = Get-ReplacementPlan -RawSerial 'SER-AAAA1'
+    Check '  and a full one is shown'                   ($plan.Message -match 'on 2026-01-01') $plan.Message
+
+    # A culture whose time separator is not ':'.
+    $was = [Threading.Thread]::CurrentThread.CurrentCulture
+    try {
+        $c = [Globalization.CultureInfo]::new('en-US'); $c.DateTimeFormat.TimeSeparator = '.'
+        [Threading.Thread]::CurrentThread.CurrentCulture = $c
+        $row = Format-AssignmentRow '4001' 'SER-AAAA1' 'Assigned' ''
+    } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $was }
+    Check 'log times are written the same in any culture' ($row -match '"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"') $row
+
+    # station.alive: another PC with a fresh file refuses; a stale one doesn't.
+    if (-not $env:COMPUTERNAME) { $env:COMPUTERNAME = 'THIS-PC' }
+    $script:StationAliveOn = $true
+    $alive = Get-StationAlivePath
+    [IO.File]::WriteAllText($alive, "OTHER-PC|someone|$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture))")
+    Check 'a fresh station.alive from another PC is seen' ((Get-OtherStationAlive) -match '^OTHER-PC ')
+    [IO.File]::WriteAllText($alive, "OTHER-PC|someone|$([DateTime]::UtcNow.AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture))")
+    Check '  a stale one is not'                          ((Get-OtherStationAlive) -eq '')
+    Write-StationAlive
+    Check '  this PC''s own is not'                       ((Get-OtherStationAlive) -eq '' -and ([IO.File]::ReadAllText($alive)) -like "$env:COMPUTERNAME|*")
+    Clear-StationAlive
+    Check '  and it is removed on close'                  (-not (Test-Path -LiteralPath $alive))
 }
 finally {
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue

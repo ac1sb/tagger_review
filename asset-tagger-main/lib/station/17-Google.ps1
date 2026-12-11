@@ -228,7 +228,7 @@ function Save-GoogleSignIn([string]$RefreshToken, [string]$Email, [string]$Scope
     $o = [ordered]@{
         Email     = $Email
         Scope     = $Scope
-        SavedUtc  = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        SavedUtc  = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
         WindowsUser = "$env:USERDOMAIN\$env:USERNAME"
         Token     = (ConvertFrom-SecureString -SecureString $sec)   # DPAPI, this user on this PC
     }
@@ -595,13 +595,15 @@ function Get-GoogleStudentList {
     <#
         Every student account under each school's top-level OU in schools.csv
         (sub-OUs included). An account counts as a student when its email is
-        <digits>@<student domain> and it isn't suspended.
+        <student ID>@<student domain> - the ID matching GoogleStudentIdPattern,
+        digits only by default - and it isn't suspended.
         Returns @{ Students; BySchool; Suspended; NotStudent }.
     #>
     if (-not (Test-GoogleCanReadUsers)) { throw "This Google sign-in can't read students' accounts. Setup > Google Admin..., Sign in again, and allow it." }
     $tops = @($script:Schools.Values | Where-Object { "$($_.Top)".Trim() })
     if (-not $tops.Count) { throw 'schools.csv has no school with a top-level OU (a row with a blank Grade), so there is nothing to sync.' }
     $dom = Get-StudentEmailDomain
+    $idPattern = if ("$($cfg.GoogleStudentIdPattern)".Trim()) { "$($cfg.GoogleStudentIdPattern)" } else { '^\d+$' }
     $token = Get-GoogleAccessToken
     $fields = 'users(primaryEmail,name(fullName),orgUnitPath,suspended),nextPageToken'
     $seen = @{}
@@ -620,7 +622,7 @@ function Get-GoogleStudentList {
                 $a = ConvertTo-GoogleStudent $u
                 if ($seen.ContainsKey($a.Email)) { continue }
                 $seen[$a.Email] = $true
-                if ($a.Id -notmatch '^\d+$' -or ($dom -and ($a.Email -split '@')[1] -ne $dom)) { $other++; continue }
+                if ($a.Id -notmatch $idPattern -or ($dom -and ($a.Email -split '@')[1] -ne $dom)) { $other++; continue }
                 if ($a.Suspended) { $susp++; continue }
                 [void]$list.Add($a)
                 $by[$s.Name]++
@@ -651,7 +653,7 @@ function Get-GoogleStudentSyncPlan {
     $msg += "$nl$nl- Each student's Google account OU is kept, for where their Chromebook goes. $($plan.WithGrade) have a grade (from the OU)."
     if ($plan.WithHomeroom) { $msg += " $($plan.WithHomeroom) keep their homeroom from the current list (Google has none)." }
     if ($g.Suspended) { $msg += "$nl$nl- $($g.Suspended) suspended accounts are left out." }
-    if ($g.NotStudent) { $msg += "$nl$nl- $($g.NotStudent) accounts in those OUs aren't <student ID>@$(Get-StudentEmailDomain) and are left out." }
+    if ($g.NotStudent) { $msg += "$nl$nl- $($g.NotStudent) accounts in those OUs aren't <student ID>@$(Get-StudentEmailDomain) and are left out$(if ("$($cfg.GoogleStudentIdPattern)".Trim() -in '', '^\d+$') { ' (a student ID here is digits only; set GoogleStudentIdPattern in config.json for IDs with letters)' })." }
     $notes = Get-RosterPlanNotes $plan
     $msg += $notes.Text
     $msg += "$nl${nl}Devices handed out stay handed out to the same students: syncing never changes who has a device."
@@ -810,7 +812,7 @@ function Write-GoogleChange {
     if (-not (Test-Path -LiteralPath $script:GoogleChangesPath)) {
         Set-Content -LiteralPath $script:GoogleChangesPath -Value 'TimestampUtc,AssetID,Serial,DeviceID,Field,Before,After,Result,Operator' -Encoding UTF8
     }
-    $f = @([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'), $AssetId, $Device.Serial, $Device.DeviceId, $Row.Field, $Row.Now, $Row.New, $Result, $env:USERNAME)
+    $f = @([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture), $AssetId, $Device.Serial, $Device.DeviceId, $Row.Field, $Row.Now, $Row.New, $Result, $env:USERNAME)
     Add-LogLines $script:GoogleChangesPath @((($f | ForEach-Object { ConvertTo-CsvField ([string]$_) }) -join ','))
     # The list's Google updated column (21-Workspace.ps1), kept up to date
     # without reading the whole file again.

@@ -392,8 +392,19 @@ class Boot(unittest.TestCase):
         run_file('boot.py', sim, PICO)
         self.assertFalse(sim.drive_off)
 
-    def test_broken_config_keeps_the_drive(self):
-        sim = Sim([], '[settings]\nhide_drive = yes\n[button A]\nTYPE {X}')
+    def test_a_mistake_in_the_file_still_hides_it(self):
+        # It may hold a password; holding A still brings the drive back.
+        cfg = '[settings]\nhide_drive = yes\n[button A]\nTYPE {X}'
+        sim = Sim([], cfg)
+        run_file('boot.py', sim, PICO)
+        self.assertTrue(sim.drive_off)
+        sim = Sim([], cfg)
+        sim.held, sim.release_at = 'A', 99
+        run_file('boot.py', sim, PICO)
+        self.assertFalse(sim.drive_off)
+
+    def test_no_button_a_keeps_the_drive(self):
+        sim = Sim([], '[settings]\nhide_drive = yes\nbuttons = A:NOPIN\n[button A]\nPRESS TAB')
         run_file('boot.py', sim, PICO)
         self.assertFalse(sim.drive_off)
 

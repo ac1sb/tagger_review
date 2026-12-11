@@ -965,7 +965,7 @@ function Invoke-OldLink {
     if ($script:Queue.Contains($a)) { $script:Queue.Remove($a) }
     $script:AssignedById[$a]          = $Serial
     $script:AssignedBySerial[$Serial] = $a
-    $script:AssignedAt[$a]            = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $script:AssignedAt[$a]            = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     if ($script:ItemById.ContainsKey($a) -and $script:Filter -eq '') { Update-RowContent $a } else { Build-PoolView; Update-MatchLabel }
     Update-NextPointer
     Update-Counters

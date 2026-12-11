@@ -164,7 +164,7 @@ function Add-CartLogRow {
     if (-not (Test-Path -LiteralPath $script:CartLogPath)) {
         Set-Content -LiteralPath $script:CartLogPath -Value 'TimestampUtc,AssetID,Serial,CartID,Slot,Action,Operator,Notes' -Encoding UTF8
     }
-    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     $f = @($now, $AssetId, [string]$script:AssignedById[$AssetId], $CartId, [string]$Slot, $Action, $env:USERNAME, $Notes)
     Add-LogLines $script:CartLogPath @((($f | ForEach-Object { ConvertTo-CsvField ([string]$_) }) -join ','))
     if ($Action -eq 'In') { $script:CartByAsset[$AssetId] = @{ CartId = $CartId; Slot = $Slot; At = $now } }

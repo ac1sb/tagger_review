@@ -132,10 +132,15 @@ if ($TestTemplate) {
         try { Initialize-Data; if ($script:Pool.Count -gt 0) { $assetSample = $script:Pool[0] } } catch { }
         $serialSample = if ($SampleSerial) { $SampleSerial } else { 'ABC123456789' }
 
+        # Which barcode carries the serial, by this template's own names: the
+        # configured name when the template has it, else the one a serial
+        # barcode would be guessed as (the active profile may name another file).
+        $serialBc = "$($cfg.SerialBarcodeObjectName)"
+        if (-not $serialBc -or @($t.Names) -notcontains $serialBc) { $serialBc = "$(Find-ObjectByRole $t.Names @('serial','sn') $true)" }
         $bcs = Get-TemplateBarcodes $xml
         if ($bcs.Count -eq 0) { Write-Host 'No barcode objects in this template.' }
         foreach ($b in $bcs) {
-            $sample = if ($b.Name -eq "$($cfg.SerialBarcodeObjectName)") { $serialSample } else { $assetSample }
+            $sample = if ($serialBc -and $b.Name -eq $serialBc) { $serialSample } else { $assetSample }
             $est = Measure-BarcodeWidth $b.Protocol $sample $b.NarrowPt $b.Ratio
             $avail = $rightPt - $b.X
 

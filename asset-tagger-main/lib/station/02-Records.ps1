@@ -75,6 +75,10 @@ function Initialize-Data {
     foreach ($r in @(Import-Csv -LiteralPath $script:AssignPath)) {
         switch ("$($r.Status)") {
             'Assigned' {
+                # An Assigned with no Void before it (a log edited by hand):
+                # the ID's old serial no longer points at it.
+                $prev = $script:AssignedById["$($r.AssetID)"]
+                if ($null -ne $prev -and "$prev" -ne "$($r.Serial)" -and "$($script:AssignedBySerial["$prev"])" -eq "$($r.AssetID)") { $script:AssignedBySerial.Remove("$prev") }
                 $script:AssignedById["$($r.AssetID)"]    = "$($r.Serial)"
                 $script:AssignedBySerial["$($r.Serial)"] = "$($r.AssetID)"
                 $script:AssignedAt["$($r.AssetID)"]      = "$($r.TimestampUtc)"
@@ -82,8 +86,13 @@ function Initialize-Data {
             }
             'Void' {
                 $script:ImportedIds.Remove("$($r.AssetID)")
+                # Only the serial index entries that point at this ID: the
+                # row's serial may since be paired with another ID, and the
+                # ID may have been on another serial than the row names.
+                foreach ($sn in @("$($r.Serial)", "$($script:AssignedById["$($r.AssetID)"])")) {
+                    if ($sn -ne '' -and "$($script:AssignedBySerial[$sn])" -eq "$($r.AssetID)") { $script:AssignedBySerial.Remove($sn) }
+                }
                 $script:AssignedById.Remove("$($r.AssetID)")    | Out-Null
-                $script:AssignedBySerial.Remove("$($r.Serial)") | Out-Null
                 $script:AssignedAt.Remove("$($r.AssetID)")      | Out-Null
             }
             # A replacement label. Changes no assignment and takes nothing from
@@ -200,7 +209,7 @@ function Format-AssignmentRow {
         (ConvertTo-CsvField $AssetId),
         (ConvertTo-CsvField $Serial),
         (ConvertTo-CsvField $Status),
-        (ConvertTo-CsvField ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))),
+        (ConvertTo-CsvField ([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture))),
         (ConvertTo-CsvField $env:USERNAME),
         (ConvertTo-CsvField $Notes)
     ) -join ','

@@ -96,9 +96,51 @@ function Lock-Station {
         } catch { }
         return $who
     }
+    # A synced folder (Google Drive, OneDrive, Dropbox) doesn't pass the file
+    # lock to other PCs, so there station.alive says too: another PC that
+    # wrote it in the last few minutes still has the station open.
+    if (${function:Get-SyncedFolderName} -and (Get-SyncedFolderName (Split-Path -Parent $script:AssignPath))) {
+        $other = Get-OtherStationAlive
+        if ($other) { $fs.Dispose(); return $other }
+        $script:StationAliveOn = $true
+        Write-StationAlive
+    }
     $fs.SetLength(0)
     $b = [System.Text.Encoding]::UTF8.GetBytes("$env:COMPUTERNAME|$env:USERNAME|$PID|$((Get-Date).ToString('yyyy-MM-dd h:mm tt'))")
     $fs.Write($b, 0, $b.Length); $fs.Flush()
     $script:StationLock = $fs
     return ''
+}
+
+# station.alive: "PC|user|UTC time", rewritten every minute while the station
+# is open on records in a synced folder (Initialize-Ui's timer) and removed
+# when it closes. A crashed station's file goes stale after AliveMinutes.
+$script:AliveMinutes = 3
+function Get-StationAlivePath { return (Join-Path (Split-Path -Parent $script:AssignPath) 'station.alive') }
+function Write-StationAlive {
+    try {
+        $t = "$env:COMPUTERNAME|$env:USERNAME|$([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture))"
+        [System.IO.File]::WriteAllText((Get-StationAlivePath), $t)
+    } catch { }
+}
+function Get-OtherStationAlive {
+    # Who else has the station open, by station.alive, or ''.
+    $p = Get-StationAlivePath
+    if (-not [System.IO.File]::Exists($p)) { return '' }
+    try { $f = @(([System.IO.File]::ReadAllText($p)).Trim() -split '\|') } catch { return '' }
+    if ($f.Count -lt 3 -or $f[0] -eq $env:COMPUTERNAME) { return '' }
+    $at = [DateTime]::MinValue
+    $ok = [DateTime]::TryParseExact($f[2], 'yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture,
+        ([System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal), [ref]$at)
+    $fresh = if ($script:AliveMinutes) { [double]$script:AliveMinutes } else { 3 }
+    if (-not $ok -or ([DateTime]::UtcNow - $at).TotalMinutes -gt $fresh) { return '' }
+    $script:LockPc = $f[0]
+    return "$($f[0]) (user $($f[1]); the records are in a synced folder)"
+}
+function Clear-StationAlive {
+    if (-not $script:StationAliveOn) { return }
+    try {
+        $p = Get-StationAlivePath
+        if ([System.IO.File]::Exists($p) -and ([System.IO.File]::ReadAllText($p)) -like "$env:COMPUTERNAME|*") { [System.IO.File]::Delete($p) }
+    } catch { }
 }

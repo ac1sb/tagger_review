@@ -150,7 +150,7 @@ function Invoke-TagScan([string]$serial) {
     $script:Queue.RemoveAt(0)
     $script:AssignedById[$assetId]    = $serial
     $script:AssignedBySerial[$serial] = $assetId
-    $script:AssignedAt[$assetId]      = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $script:AssignedAt[$assetId]      = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
     $script:LastAssetId = $assetId
     $script:LastSerial  = $serial
     $script:LastTaggedId     = $assetId
@@ -234,8 +234,10 @@ $txtScan.Add_KeyDown({
         $_.SuppressKeyPress = $true
         $_.Handled = $true
         $script:LastEntryTyped = Test-TypedEntry $txtScan
-        Invoke-Scan $txtScan.Text
-        $script:LastEntryTyped = $false
+        # Cleared even if the scan fails, or the next scanned serial would be
+        # taken for typed and asked for twice.
+        try { Invoke-Scan $txtScan.Text }
+        finally { $script:LastEntryTyped = $false }
     }
 })
 
