@@ -1,0 +1,94 @@
+﻿{
+    "AssetIdCsv":  "data\\asset_ids.csv",
+    "AssetIdColumn":  "AssetID",
+    "AssignmentsCsv":  "data\\assignments.csv",
+    "Templates":  [
+                      {
+                          "Name":  "Chromebook",
+                          "Engine":  "bpac",
+                          "TemplatePath":  "templates\\Brother\\SVSU-24mm.lbx",
+                          "PrinterName":  "",
+                          "Copies":  1,
+                          "AssetIdObjectName":  "AssetID",
+                          "AssetIdBarcodeObjectName":  "AssetIDBarcode",
+                          "SerialObjectName":  "Serial",
+                          "SerialBarcodeObjectName":  "SerialBarcode",
+                          "AveryProduct":  "",
+                          "DymoRoll":  "",
+                          "Design":  [
+
+                                     ]
+                      },
+                      {
+                          "Name":  "SVSU_Chromebook",
+                          "Engine":  "bpac",
+                          "TemplatePath":  "templates\\Brother\\asset_svsu-aligned.lbx",
+                          "PrinterName":  "Brother PT-E550W AHS",
+                          "Copies":  1,
+                          "AssetIdObjectName":  "AssetID",
+                          "AssetIdBarcodeObjectName":  "AssetIDBarcode",
+                          "SerialObjectName":  "Serial",
+                          "SerialBarcodeObjectName":  "SerialBarcode",
+                          "AveryProduct":  "",
+                          "DymoRoll":  "",
+                          "Design":  [
+
+                                     ]
+                      },
+                      {
+                          "Name":  "Asset_Only",
+                          "Engine":  "bpac",
+                          "TemplatePath":  "templates\\Brother\\2_Asset_SVSU.lbx",
+                          "PrinterName":  "",
+                          "Copies":  1,
+                          "AssetIdObjectName":  "AssetID",
+                          "AssetIdBarcodeObjectName":  "AssetIDBarcode",
+                          "SerialObjectName":  "",
+                          "SerialBarcodeObjectName":  "",
+                          "AveryProduct":  "",
+                          "DymoRoll":  "",
+                          "Design":  [
+
+                                     ]
+                      },
+                      {
+                          "Name":  "Small_Both_IDs",
+                          "Engine":  "bpac",
+                          "TemplatePath":  "templates\\Brother\\1_Small_Asset_Code_SVSU-fitted.lbx",
+                          "PrinterName":  "Brother PT-E550W AHS",
+                          "Copies":  1,
+                          "AssetIdObjectName":  "AssetID",
+                          "AssetIdBarcodeObjectName":  "AssetIDBarcode",
+                          "SerialObjectName":  "Serial",
+                          "SerialBarcodeObjectName":  "SerialBarcode",
+                          "AveryProduct":  "",
+                          "DymoRoll":  "",
+                          "Design":  [
+
+                                     ]
+                      }
+                  ],
+    "ActiveTemplate":  "Small_Both_IDs",
+    "SerialPattern":  "^[A-Za-z0-9\\-]{5,25}$",
+    "StripPrefixes":  [
+                          "S/N:",
+                          "SN:",
+                          "SERIAL:",
+                          "S/N",
+                          "SN"
+                      ],
+    "SerialMustContain":  "CND",
+    "DryRun":  false,
+    "LowStockWarning":  10,
+    "BackupFolder":  "%USERPROFILE%\\My Drive\\asset-tagger-backups",
+    "BackupKeep":  30,
+    "BackupEveryMinutes":  10,
+    "StudentsCsv":  "data\\students.csv",
+    "IssuesCsv":  "data\\issues.csv",
+    "StudentLabelTemplate":  "templates\\Brother\\student-label.lbx",
+    "PrintStudentLabel":  true,
+    "StudentHoldSeconds":  120,
+    "TypedKeyGapMs":  45,
+    "StudentIdPattern":  "^[A-Za-z0-9][A-Za-z0-9._-]{2,24}$",
+    "ConfirmTypedSerials":  true
+}

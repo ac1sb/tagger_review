@@ -1,0 +1,37 @@
+# Resetting used Chromebooks (Powerwash) before they're enrolled again.
+# THIS ERASES THE CHROMEBOOK. Not tried yet: test it on one device first.
+#
+# Two buttons, because the Chromebook restarts in the middle, and that cuts
+# the stick's power too:
+#   A  on the sign-in screen: Ctrl+Alt+Shift+R, then Restart
+#   B  after the restart, on the Powerwash screen: Powerwash, then Confirm
+#   Y  Next (Enter)            X  Back (Esc)
+#
+# A Chromebook still enrolled in your Google Admin re-enrolls itself after a
+# Powerwash once it's online, so it doesn't need Ctrl+Alt+E again. Some
+# managed Chromebooks block this shortcut: wipe those from Google Admin
+# instead (Devices > Chrome > Devices > the device > Wipe device).
+
+[settings]
+hardware = pimoroni_display_pack_2
+hide_drive = no
+
+[button A: Powerwash 1]
+WAITBUTTON Sign-in screen showing? This ERASES the device. Press to go on, unplug to stop
+PRESS CTRL ALT SHIFT R
+WAITBUTTON Restart box showing? Press to restart
+PRESS ENTER
+SHOW Restarting. When the Powerwash screen shows, press B.
+
+[button B: Powerwash 2]
+WAITBUTTON Powerwash screen showing? Last chance: unplug to stop. Press to erase
+PRESS ENTER
+WAITBUTTON Confirm box showing? Press to confirm
+PRESS ENTER
+SHOW Erasing. It restarts at the welcome screen.
+
+[button X: Back]
+PRESS ESC
+
+[button Y: Next]
+PRESS ENTER

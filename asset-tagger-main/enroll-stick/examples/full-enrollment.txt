@@ -1,0 +1,29 @@
+# One button does the whole enrollment, account and password included, with
+# a press at each screen so nothing is typed before the screen is ready.
+#
+# The stick then holds a password. Use an account that can ONLY enroll
+# devices, keep hide_drive = yes, and lock the stick away when not in use.
+#
+# If the account has 2-step verification, the stick can't do that part: do it
+# on the Chromebook when it asks, then press for the last step. Only an
+# account your admin has exempted from 2-step goes through with no stop.
+
+[settings]
+hardware = pico
+buttons = A:GP15
+hide_drive = yes
+type_delay = 0.03
+
+[vars]
+EMAIL = enroll@yourschool.org
+PASSWORD = change-me
+
+[button A: Enroll]
+PRESS CTRL ALT E
+WAITBUTTON Sign-in screen showing? Press to type the account
+TYPELN {EMAIL}
+WAITBUTTON Password screen showing? Press to type it
+TYPELN {PASSWORD}
+WAITBUTTON Enrolled? Press to finish
+PRESS ENTER
+SHOW Enrolled. Next Chromebook.

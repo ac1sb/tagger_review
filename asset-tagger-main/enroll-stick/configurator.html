@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enrollment stick setup</title>
+<style>
+  :root { color-scheme: light; --ink: #1f2328; --quiet: #656d76; --line: #d8dee4; --accent: #0b63ce; --warn: #9a6700; --bad: #cf222e; --ok: #1a7f37; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.45 "Segoe UI", system-ui, sans-serif; color: var(--ink); margin: 0; background: #f6f8fa; }
+  header { background: #fff; border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0 16px 0 0; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 20px; padding: 20px 24px; max-width: 1280px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+  section { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  label { display: inline-flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--quiet); margin: 0 14px 10px 0; }
+  label.check { flex-direction: row; align-items: center; gap: 6px; color: var(--ink); font-size: 14px; }
+  input, select, textarea, button { font: inherit; }
+  input[type=text], input[type=number], select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background: #fff; }
+  button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { padding: 4px 6px 4px 0; text-align: left; vertical-align: middle; }
+  th { font-size: 12px; color: var(--quiet); font-weight: 600; }
+  td input[type=text] { width: 100%; }
+  .btncard { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+  .btncard h3 { margin: 0 0 8px; font-size: 14px; display: flex; gap: 10px; align-items: center; }
+  .btncard h3 .name { display: inline-block; min-width: 26px; text-align: center; padding: 1px 6px; border-radius: 6px; background: #eaf2fd; color: var(--accent); }
+  .hint { color: var(--quiet); font-size: 12px; margin: 4px 0 0; }
+  textarea#preview { width: 100%; height: 380px; font: 12.5px/1.4 Consolas, ui-monospace, monospace; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  #problems li { margin-bottom: 2px; }
+  .bad { color: var(--bad); } .warn { color: var(--warn); } .ok { color: var(--ok); }
+  .ref code { background: #f0f2f4; padding: 0 4px; border-radius: 4px; }
+  .ref dt { font-weight: 600; margin-top: 6px; } .ref dd { margin: 0 0 0 0; color: var(--quiet); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Enrollment stick setup</h1>
+  <label>Start from
+    <select id="template">
+      <option value="">(keep what's below)</option>
+      <option value="ctrl">Ctrl+Alt+E only (one button)</option>
+      <option value="guided">Display Pack: whole run on A, or a step per button</option>
+      <option value="full">Whole enrollment with account (stores a password)</option>
+      <option value="powerwash">Powerwash used Chromebooks (Display Pack)</option>
+    </select>
+  </label>
+  <label>Open an enroll.txt <input type="file" id="openfile" accept=".txt,text/plain"></label>
+  <span style="flex:1"></span>
+  <button class="primary" id="save">Save enroll.txt...</button>
+  <button id="copy">Copy text</button>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>Board</h2>
+      <label>Hardware
+        <select id="hardware">
+          <option value="pico">Pico with my own button(s)</option>
+          <option value="pimoroni_display_pack">Pico H + Pimoroni Pico Display Pack (1.14")</option>
+          <option value="pimoroni_display_pack_2">Pico H + Pimoroni Pico Display Pack 2.0</option>
+        </select>
+      </label>
+      <span id="pinsbox">
+        <label>Buttons and pins (name:pin, comma between)
+          <input type="text" id="buttons" value="A:GP15" size="28">
+        </label>
+      </span>
+      <label>Seconds between typed characters <input type="number" id="type_delay" step="0.01" min="0" max="5" value="0.02"></label>
+      <label>Seconds after each step <input type="number" id="step_delay" step="0.05" min="0" max="5" value="0.3"></label>
+      <label>Start a button by itself after power-up <input type="text" id="autostart" placeholder="e.g. A 30 (blank = off)" size="18"></label>
+      <label class="check"><input type="checkbox" id="hide_drive"> Hide the stick's drive unless button A is held at plug-in</label>
+      <p class="hint">Wire each button from its pin to any GND pin; no resistor is needed. The Display Packs' buttons A, B, X, Y are built in (both sizes).</p>
+    </section>
+    <section>
+      <h2>Variables</h2>
+      <p class="hint" style="margin-top:0">Use them in steps as <code>{NAME}</code>, for example the Wi-Fi name or the enrollment account.</p>
+      <table><thead><tr><th style="width:30%">Name</th><th>Value</th><th style="width:40px"></th></tr></thead><tbody id="vars"></tbody></table>
+      <button class="small" id="addvar">Add variable</button>
+    </section>
+    <section>
+      <h2>Buttons</h2>
+      <div id="cards"></div>
+    </section>
+  </div>
+  <div>
+    <section>
+      <h2>Check</h2>
+      <ul id="problems" style="padding-left:18px;margin:0"></ul>
+    </section>
+    <section>
+      <h2>enroll.txt</h2>
+      <textarea id="preview" readonly spellcheck="false"></textarea>
+      <p class="hint">Save it onto the stick's CIRCUITPY drive as <code>enroll.txt</code>. The stick restarts with it. If its light turns red, the file has a problem and the stick types nothing.</p>
+    </section>
+    <section class="ref">
+      <h2>Steps</h2>
+      <dl>
+        <dt>PRESS keys</dt><dd>Keys together: <code>CTRL ALT E</code>, <code>ENTER</code>, <code>SHIFT TAB</code></dd>
+        <dt>REPEAT n key</dt><dd>The same key n times: <code>3 TAB</code></dd>
+        <dt>TYPE text</dt><dd>Types the text; <code>{NAME}</code> becomes a variable</dd>
+        <dt>TYPELN text</dt><dd>Types the text, then Enter</dd>
+        <dt>WAIT seconds</dt><dd>Pauses: <code>2</code> or <code>0.5</code></dd>
+        <dt>WAITBUTTON message</dt><dd>Shows the message and waits for any button press</dd>
+        <dt>SHOW message</dt><dd>Shows the message on the screen</dd>
+      </dl>
+      <p class="hint">Keys: A-Z, 0-9, F1-F12, CTRL, ALT, SHIFT, SEARCH, ENTER, TAB, ESC, SPACE, BACKSPACE, DELETE, UP, DOWN, LEFT, RIGHT, HOME, END, PAGEUP, PAGEDOWN.</p>
+    </section>
+  </div>
+</main>
+
+<script id="core">
+// The parts that don't touch the page: read, check and write enroll.txt.
+// Same rules as CIRCUITPY/enroll_script.py, which the stick itself uses.
+const Core = (() => {
+  const PROFILES = {
+    pico: { buttons: [['A', 'GP15']] },
+    pimoroni_display_pack: { buttons: [['A', 'GP12'], ['B', 'GP13'], ['X', 'GP14'], ['Y', 'GP15']] },
+    pimoroni_display_pack_2: { buttons: [['A', 'GP12'], ['B', 'GP13'], ['X', 'GP14'], ['Y', 'GP15']] },
+  };
+  const COMMANDS = ['PRESS', 'REPEAT', 'TYPE', 'TYPELN', 'WAIT', 'WAITBUTTON', 'SHOW', 'CHOOSE'];
+  // Shown in an empty step's box, as an example.
+  const HINTS = { PRESS: 'CTRL ALT E', REPEAT: '4 TAB', TYPE: 'text or {NAME}', TYPELN: 'text or {NAME}, then Enter',
+    WAIT: 'seconds, e.g. 1.5', WAITBUTTON: 'message, e.g. Password screen showing?', SHOW: 'message',
+    CHOOSE: 'WIFI = SVSU-Guest | FES-GUEST | AHS-GUEST' };
+  const KEYS = new Set(['CTRL', 'CONTROL', 'ALT', 'SHIFT', 'GUI', 'SEARCH', 'LAUNCHER', 'WINDOWS', 'COMMAND', 'ENTER', 'RETURN', 'TAB',
+    'ESC', 'ESCAPE', 'SPACE', 'BACKSPACE', 'DELETE', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN']);
+  for (const c of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789') KEYS.add(c);
+  for (let i = 1; i <= 12; i++) KEYS.add('F' + i);
+  const SETTINGS = { hardware: 'pico', buttons: '', hide_drive: 'no', type_delay: '0.02', step_delay: '0.3', rotation: '', autostart: '' };
+
+  function blank() { return { settings: { ...SETTINGS }, vars: [], buttons: [] }; }
+
+  // enroll.txt -> model. Comments are dropped.
+  function parse(text) {
+    const m = blank();
+    let section = null, cur = null;
+    for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
+      const line = raw.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('[') && line.endsWith(']')) {
+        const head = line.slice(1, -1).trim(), low = head.toLowerCase();
+        cur = null;
+        if (low === 'settings' || low === 'vars') section = low;
+        else if (low.startsWith('button')) {
+          section = 'button';
+          const rest = head.slice(6).trim(), i = rest.indexOf(':');
+          const name = (i < 0 ? rest : rest.slice(0, i)).trim().toUpperCase();
+          const label = i < 0 ? '' : rest.slice(i + 1).trim();
+          cur = { name, label, steps: [] };
+          m.buttons.push(cur);
+        } else section = null;
+        continue;
+      }
+      if (section === 'settings' || section === 'vars') {
+        const i = line.indexOf('=');
+        if (i < 0) continue;
+        const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+        if (section === 'settings') m.settings[k.toLowerCase()] = v; else m.vars.push([k.toUpperCase(), v]);
+        continue;
+      }
+      if (section === 'button' && cur) {
+        const sp = line.search(/\s/);
+        const cmd = (sp < 0 ? line : line.slice(0, sp)).toUpperCase();
+        const arg = sp < 0 ? '' : line.slice(sp + 1).trim();
+        cur.steps.push({ cmd, arg });
+      }
+    }
+    return m;
+  }
+
+  function hwButtons(m) {
+    const custom = String(m.settings.buttons || '').trim();
+    if (m.settings.hardware === 'pico' && custom) {
+      return custom.split(',').map(p => { const i = p.indexOf(':'); return [p.slice(0, i).trim().toUpperCase(), p.slice(i + 1).trim().toUpperCase()]; });
+    }
+    return (PROFILES[m.settings.hardware] || PROFILES.pico).buttons;
+  }
+
+  // picked: names an earlier CHOOSE in the same button sets (filled in on the stick).
+  function subst(text, vars, problems, where, picked = new Set()) {
+    return text.replace(/\{([^}]*)\}/g, (_, n) => {
+      const k = n.trim().toUpperCase();
+      if (picked.has(k)) return `{${k}}`;
+      const v = vars.find(x => x[0] === k);
+      if (!v) { problems.push(['bad', `${where}: no variable {${k}}`]); return ''; }
+      return v[1];
+    });
+  }
+
+  // -> [[level, text]] with level bad | warn
+  function check(m) {
+    const p = [];
+    if (!PROFILES[m.settings.hardware]) p.push(['bad', 'Unknown hardware']);
+    for (const k of ['type_delay', 'step_delay']) {
+      const v = Number(m.settings[k]);
+      if (m.settings[k] === '' || isNaN(v) || v < 0 || v > 5) p.push(['bad', `${k} must be 0 to 5 seconds`]);
+    }
+    if (m.settings.hardware === 'pico' && String(m.settings.buttons).trim()) {
+      for (const part of String(m.settings.buttons).split(',')) {
+        if (!/^\s*[A-Za-z0-9]+\s*:\s*GP([0-9]|[12][0-9])\s*$/i.test(part)) p.push(['bad', `Buttons: "${part.trim()}" should look like A:GP15`]);
+      }
+    }
+    const names = hwButtons(m).map(b => b[0]);
+    const used = m.buttons.filter(b => b.steps.length);
+    if (!used.length) p.push(['bad', 'No button has any steps: the stick would do nothing']);
+    const seen = new Set();
+    for (const b of m.buttons) {
+      if (seen.has(b.name)) p.push(['bad', `Button ${b.name} appears twice`]);
+      seen.add(b.name);
+      if (!names.includes(b.name) && b.steps.length) p.push(['bad', `This board has no button ${b.name}`]);
+      const picked = new Set();
+      b.steps.forEach((s, i) => {
+        const where = `Button ${b.name}, step ${i + 1}`;
+        if (!COMMANDS.includes(s.cmd)) { p.push(['bad', `${where}: unknown command ${s.cmd}`]); return; }
+        if (s.cmd === 'PRESS' || s.cmd === 'REPEAT') {
+          const w = s.arg.replace(/\+/g, ' ').split(/\s+/).filter(Boolean);
+          let keys = w;
+          if (s.cmd === 'REPEAT') {
+            const n = Number(w[0]);
+            if (!/^\d+$/.test(w[0] || '') || n < 1 || n > 50) p.push(['bad', `${where}: REPEAT needs a count 1-50 and a key, e.g. 3 TAB`]);
+            keys = w.slice(1);
+          }
+          if (!keys.length) p.push(['bad', `${where}: no key given`]);
+          for (const k of keys) if (!KEYS.has(k.toUpperCase())) p.push(['bad', `${where}: unknown key ${k}`]);
+        } else if (s.cmd === 'WAIT') {
+          const n = Number(s.arg);
+          if (s.arg === '' || isNaN(n) || n < 0 || n > 600) p.push(['bad', `${where}: WAIT needs 0 to 600 seconds`]);
+        } else if (s.cmd === 'CHOOSE') {
+          const eq = s.arg.indexOf('='), name = (eq < 0 ? '' : s.arg.slice(0, eq)).trim().toUpperCase();
+          const opts = eq < 0 ? [] : s.arg.slice(eq + 1).split('|').map(o => subst(o.trim(), m.vars, p, where));
+          if (!/^[A-Z0-9_]+$/.test(name) || !s.arg.slice(eq + 1).trim()) { p.push(['bad', `${where}: CHOOSE needs a name and choices, e.g. WIFI = Net-1 | Net-2`]); return; }
+          if (opts.some(o => !o)) p.push(['bad', `${where}: CHOOSE has an empty choice`]);
+          if (opts.some(o => /[^\x20-\x7e]/.test(o))) p.push(['bad', `${where}: only plain keyboard characters can be typed`]);
+          if (opts.length > names.length) p.push(['bad', `${where}: ${opts.length} choices, but this board has only ${names.length} buttons`]);
+          if (m.vars.some(v => v[0] === name)) p.push(['bad', `${where}: {${name}} is a variable and also picked by CHOOSE: remove one`]);
+          picked.add(name);
+        } else {
+          const t = subst(s.arg, m.vars, p, where, picked);
+          if (s.cmd === 'TYPE' && !t) p.push(['bad', `${where}: TYPE has nothing to type`]);
+          if ((s.cmd === 'TYPE' || s.cmd === 'TYPELN') && /[^\x20-\x7e]/.test(t)) p.push(['bad', `${where}: only plain keyboard characters can be typed`]);
+        }
+      });
+    }
+    for (const [k] of m.vars) {
+      if (!/^[A-Z0-9_]+$/.test(k)) p.push(['bad', `Variable name "${k}": letters, digits and _ only`]);
+    }
+    const auto = String(m.settings.autostart || '').trim();
+    if (auto) {
+      const w = auto.replace(/,/g, ' ').split(/\s+/), b = m.buttons.find(x => x.name === (w[0] || '').toUpperCase());
+      const n = Number(w[1]);
+      if (w.length !== 2 || !b || !b.steps.length || !/^[0-9.]+$/.test(w[1]) || n < 1 || n > 300) p.push(['bad', `Autostart must be a button with steps and 1 to 300 seconds, e.g. A 30`]);
+      else p.push(['warn', `Button ${b.name} runs by itself ${n} s after power-up, on any computer the stick is plugged into (yours too, when editing)`]);
+    }
+    for (const [k, v] of m.vars) if (/your-/i.test(v)) p.push(['warn', `{${k}} is still the example value (${v}): put in the real one`]);
+    const secret = m.vars.filter(([k]) => /PASS|PIN|SECRET/.test(k)).map(v => v[0]);
+    if (secret.length && m.settings.hide_drive !== 'yes') p.push(['warn', `{${secret.join('}, {')}} looks like a secret: turn on "Hide the stick's drive" and use an account that can only enroll devices`]);
+    if (secret.length) p.push(['warn', 'Anyone with the stick and the right tools can still read it. Lock it away when not in use.']);
+    return p;
+  }
+
+  function generate(m) {
+    const s = m.settings, out = [];
+    out.push('# Enrollment stick setup - made with configurator.html.', '# Reference: README.md.', '', '[settings]');
+    out.push(`hardware = ${s.hardware}`);
+    if (s.hardware === 'pico' && String(s.buttons).trim()) out.push(`buttons = ${String(s.buttons).trim()}`);
+    out.push(`hide_drive = ${s.hide_drive === 'yes' ? 'yes' : 'no'}`, `type_delay = ${s.type_delay}`, `step_delay = ${s.step_delay}`);
+    if (String(s.rotation || '').trim()) out.push(`rotation = ${s.rotation}`);
+    if (String(s.autostart || '').trim()) out.push(`autostart = ${String(s.autostart).trim()}`);
+    if (m.vars.length) { out.push('', '[vars]'); for (const [k, v] of m.vars) if (k) out.push(`${k} = ${v}`); }
+    for (const b of m.buttons) {
+      if (!b.steps.length) continue;
+      out.push('', `[button ${b.name}${b.label ? ': ' + b.label : ''}]`);
+      for (const st of b.steps) out.push(st.arg ? `${st.cmd} ${st.arg}` : st.cmd);
+    }
+    return out.join('\r\n') + '\r\n';
+  }
+
+  const TEMPLATES = {
+    ctrl: '[settings]\nhardware = pico\nbuttons = A:GP15\n[vars]\nWIFI = SVSU-Guest\n[button A: Enroll]\nPRESS CTRL ALT E\nSHOW Enrollment screen: sign in with the enrollment account\n',
+    guided: "[settings]\nhardware = pimoroni_display_pack_2\nhide_drive = no\n[vars]\nEMAIL = your-enroll-account@svsu.org\n[button A: Start]\nPRESS ENTER\nCHOOSE WIFI = SVSU-Guest | FES-GUEST | AHS-GUEST\nSHOW Joining {WIFI}\nREPEAT 4 TAB\nPRESS ENTER\nWAIT 1.5\nTYPE {WIFI}\nPRESS ENTER\nWAITBUTTON Online and past any update or terms screen? Press to enroll\nPRESS CTRL ALT E\nWAITBUTTON Enrollment sign-in showing? Press to type the account\nTYPELN {EMAIL}\nSHOW Type the password and do the 2-step check. Asset ID box: scan the tag.\n[button B: Join Wi-Fi]\nCHOOSE WIFI = SVSU-Guest | FES-GUEST | AHS-GUEST\nSHOW Joining {WIFI}\nREPEAT 4 TAB\nPRESS ENTER\nWAIT 1.5\nTYPE {WIFI}\nPRESS ENTER\nSHOW Joined? Press X to enroll\n[button X: Enroll]\nPRESS CTRL ALT E\nWAITBUTTON Enrollment sign-in showing? Press to type the account\nTYPELN {EMAIL}\nSHOW Type the password and do the 2-step check. Asset ID box: scan the tag.\n[button Y: Next]\nPRESS ENTER\n",
+    powerwash: "[settings]\nhardware = pimoroni_display_pack_2\nhide_drive = no\n[button A: Powerwash 1]\nWAITBUTTON Sign-in screen showing? This ERASES the device. Press to go on, unplug to stop\nPRESS CTRL ALT SHIFT R\nWAITBUTTON Restart box showing? Press to restart\nPRESS ENTER\nSHOW Restarting. When the Powerwash screen shows, press B.\n[button B: Powerwash 2]\nWAITBUTTON Powerwash screen showing? Last chance: unplug to stop. Press to erase\nPRESS ENTER\nWAITBUTTON Confirm box showing? Press to confirm\nPRESS ENTER\nSHOW Erasing. It restarts at the welcome screen.\n[button X: Back]\nPRESS ESC\n[button Y: Next]\nPRESS ENTER\n",
+    full: '[settings]\nhardware = pico\nbuttons = A:GP15\nhide_drive = yes\ntype_delay = 0.03\n[vars]\nEMAIL = enroll@yourschool.org\nPASSWORD = change-me\n[button A: Enroll]\nPRESS CTRL ALT E\nWAITBUTTON Sign-in screen showing? Press to type the account\nTYPELN {EMAIL}\nWAITBUTTON Password screen showing? Press to type it\nTYPELN {PASSWORD}\nWAITBUTTON Enrolled? Press to finish\nPRESS ENTER\nSHOW Enrolled. Next Chromebook.\n',
+  };
+
+  return { PROFILES, COMMANDS, HINTS, parse, generate, check, hwButtons, TEMPLATES, blank };
+})();
+if (typeof module !== 'undefined') module.exports = Core;
+</script>
+
+<script>
+// The page: keeps one model, redraws the form from it, writes the preview.
+let model = Core.parse(Core.TEMPLATES.ctrl);
+const $ = id => document.getElementById(id);
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'value') e.value = v; else e.setAttribute(k, v);
+  }
+  for (const k of kids) e.append(k);
+  return e;
+}
+
+function ensureButtons() {
+  // One card per button the board has, in its order; steps kept by name.
+  const have = new Map(model.buttons.map(b => [b.name, b]));
+  const names = Core.hwButtons(model).map(b => b[0]);
+  const list = names.map(n => have.get(n) || { name: n, label: '', steps: [] });
+  for (const b of model.buttons) if (!names.includes(b.name) && b.steps.length) list.push(b);   // kept so the check can flag it
+  model.buttons = list;
+}
+
+function drawForm() {
+  $('hardware').value = model.settings.hardware;
+  $('buttons').value = model.settings.buttons || (model.settings.hardware === 'pico' ? 'A:GP15' : '');
+  $('pinsbox').style.display = model.settings.hardware === 'pico' ? '' : 'none';
+  $('type_delay').value = model.settings.type_delay;
+  $('step_delay').value = model.settings.step_delay;
+  $('autostart').value = model.settings.autostart || '';
+  $('hide_drive').checked = model.settings.hide_drive === 'yes';
+  const vb = $('vars'); vb.replaceChildren();
+  model.vars.forEach((v, i) => {
+    vb.append(el('tr', {},
+      el('td', {}, el('input', { type: 'text', value: v[0], oninput: e => { v[0] = e.target.value.trim().toUpperCase(); update(); } })),
+      el('td', {}, el('input', { type: 'text', value: v[1], oninput: e => { v[1] = e.target.value; update(); } })),
+      el('td', {}, el('button', { class: 'small', title: 'Remove', onclick: () => { model.vars.splice(i, 1); drawForm(); update(); } }, '×'))));
+  });
+  ensureButtons();
+  const cards = $('cards'); cards.replaceChildren();
+  for (const b of model.buttons) {
+    const rows = el('tbody');
+    b.steps.forEach((s, i) => {
+      const sel = el('select', { onchange: e => { s.cmd = e.target.value; drawForm(); update(); } });
+      for (const c of Core.COMMANDS) sel.append(el('option', { value: c }, c));
+      sel.value = s.cmd;
+      rows.append(el('tr', {},
+        el('td', { style: 'width:130px' }, sel),
+        el('td', {}, el('input', { type: 'text', value: s.arg, placeholder: Core.HINTS[s.cmd] || '', oninput: e => { s.arg = e.target.value; update(); } })),
+        el('td', { style: 'width:110px;white-space:nowrap' },
+          el('button', { class: 'small', title: 'Move up', onclick: () => { if (i) { b.steps.splice(i - 1, 0, b.steps.splice(i, 1)[0]); drawForm(); update(); } } }, '↑'), ' ',
+          el('button', { class: 'small', title: 'Move down', onclick: () => { if (i < b.steps.length - 1) { b.steps.splice(i + 1, 0, b.steps.splice(i, 1)[0]); drawForm(); update(); } } }, '↓'), ' ',
+          el('button', { class: 'small', title: 'Remove', onclick: () => { b.steps.splice(i, 1); drawForm(); update(); } }, '×'))));
+    });
+    cards.append(el('div', { class: 'btncard' },
+      el('h3', {}, el('span', { class: 'name' }, b.name),
+        el('input', { type: 'text', placeholder: 'Label shown on the screen, e.g. Enroll', value: b.label, oninput: e => { b.label = e.target.value.replace(/[\]\r\n]/g, ''); update(); } })),
+      el('table', {}, rows),
+      el('button', { class: 'small', onclick: () => { b.steps.push({ cmd: 'PRESS', arg: '' }); drawForm(); update(); } }, 'Add step'),
+      b.steps.length ? '' : el('p', { class: 'hint' }, 'No steps: this button does nothing.')));
+  }
+}
+
+function update() {
+  $('preview').value = Core.generate(model);
+  const probs = Core.check(model), ul = $('problems');
+  ul.replaceChildren();
+  if (!probs.length) ul.append(el('li', { class: 'ok' }, 'Looks good.'));
+  for (const [lvl, t] of probs) ul.append(el('li', { class: lvl }, t));
+}
+
+function load(text) { model = Core.parse(text); drawForm(); update(); }
+
+$('template').addEventListener('change', e => { if (e.target.value) load(Core.TEMPLATES[e.target.value]); e.target.value = ''; });
+$('openfile').addEventListener('change', async e => { const f = e.target.files[0]; if (f) load(await f.text()); e.target.value = ''; });
+$('hardware').addEventListener('change', e => {
+  model.settings.hardware = e.target.value;
+  if (e.target.value !== 'pico') model.settings.buttons = '';
+  drawForm(); update();
+});
+$('buttons').addEventListener('change', e => { model.settings.buttons = e.target.value.trim(); drawForm(); update(); });
+for (const k of ['type_delay', 'step_delay', 'autostart']) $(k).addEventListener('input', e => { model.settings[k] = e.target.value; update(); });
+$('hide_drive').addEventListener('change', e => { model.settings.hide_drive = e.target.checked ? 'yes' : 'no'; update(); });
+$('addvar').addEventListener('click', () => { model.vars.push(['NAME', '']); drawForm(); update(); });
+$('copy').addEventListener('click', async () => { await navigator.clipboard.writeText($('preview').value); $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy text', 1500); });
+$('save').addEventListener('click', async () => {
+  const bad = Core.check(model).filter(p => p[0] === 'bad');
+  if (bad.length && !confirm(`There ${bad.length === 1 ? 'is a problem' : 'are ' + bad.length + ' problems'} (see Check). The stick will refuse this file. Save anyway?`)) return;
+  const text = $('preview').value;
+  if (window.showSaveFilePicker) {
+    // Chrome and Edge: pick the CIRCUITPY drive and save straight onto it.
+    try {
+      const h = await showSaveFilePicker({ suggestedName: 'enroll.txt', types: [{ description: 'Text', accept: { 'text/plain': ['.txt'] } }] });
+      const w = await h.createWritable(); await w.write(text); await w.close();
+      return;
+    } catch (err) { if (err.name === 'AbortError') return; }
+  }
+  const a = el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain' })), download: 'enroll.txt' });
+  document.body.append(a); a.click(); a.remove();
+});
+drawForm(); update();
+</script>
+</body>
+</html>

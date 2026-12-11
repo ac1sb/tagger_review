@@ -1,0 +1,60 @@
+# Pico H + Pimoroni Pico Display Pack: the screen says what comes next, and
+# nothing is typed until a button is pressed.
+# For the 1.14" pack, change the hardware line to: pimoroni_display_pack
+#
+#   A  Start: the whole run, from the welcome screen to typing the account
+#   B  Join Wi-Fi only        X  Enroll only (Ctrl+Alt+E + account)
+#   Y  Next (Enter)
+#
+# While a step waits ("Press to ..."), any button goes on. To stop part-way,
+# unplug the stick. The password and the 2-step check are typed by you.
+
+[settings]
+hardware = pimoroni_display_pack_2
+hide_drive = no
+# Run button A by itself 30 seconds after the stick gets power: plug it in,
+# power on the Chromebook, and it starts at the welcome screen. Any button
+# during the countdown cancels. Off (#) because it also runs on any other
+# computer the stick is plugged into, including yours when you edit it.
+# autostart = A 30
+
+[vars]
+# The enroll-only account. The stick types only the address.
+EMAIL = your-enroll-account@svsu.org
+
+[button A: Start]
+# Welcome screen: "Get started".
+PRESS ENTER
+# Network screen: the list on the stick's screen doubles as "ready?".
+# Count the Tabs on one Chromebook first (see README) and fix REPEAT.
+CHOOSE WIFI = SVSU-Guest | FES-GUEST | AHS-GUEST
+SHOW Joining {WIFI}
+REPEAT 4 TAB
+PRESS ENTER
+WAIT 1.5
+TYPE {WIFI}
+PRESS ENTER
+WAITBUTTON Online and past any update or terms screen? Press to enroll
+PRESS CTRL ALT E
+WAITBUTTON Enrollment sign-in showing? Press to type the account
+TYPELN {EMAIL}
+SHOW Type the password and do the 2-step check. Asset ID box: scan the tag.
+
+[button B: Join Wi-Fi]
+CHOOSE WIFI = SVSU-Guest | FES-GUEST | AHS-GUEST
+SHOW Joining {WIFI}
+REPEAT 4 TAB
+PRESS ENTER
+WAIT 1.5
+TYPE {WIFI}
+PRESS ENTER
+SHOW Joined? Press X to enroll
+
+[button X: Enroll]
+PRESS CTRL ALT E
+WAITBUTTON Enrollment sign-in showing? Press to type the account
+TYPELN {EMAIL}
+SHOW Type the password and do the 2-step check. Asset ID box: scan the tag.
+
+[button Y: Next]
+PRESS ENTER

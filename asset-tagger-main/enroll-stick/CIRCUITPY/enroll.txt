@@ -1,0 +1,49 @@
+# Enrollment stick setup. Edit this file (or use configurator.html), save it
+# onto the CIRCUITPY drive, and the stick restarts with it.
+# Lines starting with # are notes. Full reference: README.md.
+
+[settings]
+# pico                     a Pico with your own button(s) wired from a pin to GND
+# pimoroni_display_pack    Pico H + Pimoroni Pico Display Pack 1.14" (screen, A B X Y)
+# pimoroni_display_pack_2  Pico H + Pimoroni Pico Display Pack 2.0 (screen, A B X Y)
+hardware = pico
+# Which pin each button is on (pico only; the Display Pack's are built in).
+buttons = A:GP15
+# yes: the stick's drive is hidden unless button A is held while plugging it
+# in. Turn it on if any step types a password.
+hide_drive = no
+type_delay = 0.02
+step_delay = 0.3
+
+[vars]
+# Used in the steps as {WIFI}. The open network the Chromebooks join.
+# The other buildings' networks: FES-GUEST, AHS-GUEST. With 3 or more
+# buttons (or a Display Pack), CHOOSE lets you pick one on the spot instead:
+# see examples/display-pack-guided.txt.
+WIFI = SVSU-Guest
+# The enroll-only account. The stick types only the address; you type the
+# password and do the 2-step check.
+EMAIL = your-enroll-account@svsu.org
+
+[button A: Enroll]
+# On the Chromebook's welcome screen: opens enterprise enrollment.
+PRESS CTRL ALT E
+# The LED blinks: press A again once the sign-in box shows, to type the account.
+WAITBUTTON Enrollment sign-in showing? Press to type the account
+TYPELN {EMAIL}
+SHOW Type the password and do the 2-step check
+
+# --- Joining {WIFI} from the keyboard -------------------------------------
+# NOT ENABLED YET. Which keys reach "Add other Wi-Fi network" differs between
+# ChromeOS versions, so try it by hand on ONE Chromebook first: on the network
+# screen, press Tab and count the presses until that entry is highlighted.
+# Then put the count in REPEAT below, remove the # in front of each line, and
+# put these lines ABOVE "PRESS CTRL ALT E" if the network screen comes first.
+#
+# WAITBUTTON Network screen showing? Press A to join {WIFI}
+# REPEAT 4 TAB
+# PRESS ENTER
+# WAIT 1.5
+# TYPE {WIFI}
+# PRESS ENTER
+# WAIT 8

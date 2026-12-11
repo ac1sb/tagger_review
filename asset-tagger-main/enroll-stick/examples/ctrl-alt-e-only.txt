@@ -1,0 +1,10 @@
+# The simplest stick: one button on GP15, which opens enterprise enrollment.
+# The person at the Chromebook signs in themselves, so the stick holds no
+# account details at all.
+
+[settings]
+hardware = pico
+buttons = A:GP15
+
+[button A: Enroll]
+PRESS CTRL ALT E

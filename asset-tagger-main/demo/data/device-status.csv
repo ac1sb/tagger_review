@@ -1,0 +1,6 @@
+﻿AssetID,Serial,Status,TimestampUtc,Operator,Notes
+"DEMO1004","DMX24104E","Broken","2026-11-12T16:05:47Z","demo","cracked screen"
+"DEMO1004","DMX24104E","Spare","2026-11-20T14:25:00Z","demo","repaired - new screen"
+"DEMO1020","DMX24120U","Decommissioned","2026-11-20T14:27:00Z","demo","water damage in storage"
+"DEMO1007","DMX24107H","NotCollected","2026-11-24T15:50:01Z","demo","from Sofia Marchetti (9100007), replaced by DEMO1017"
+"DEMO1007","DMX24107H","Spare","2026-12-01T20:05:00Z","demo","collected in bulk return"
