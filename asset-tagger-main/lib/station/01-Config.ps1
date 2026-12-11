@@ -272,7 +272,7 @@ function Save-Config {
     foreach ($k in @($cfg.Keys)) { if (-not $out.Contains($k)) { $out[$k] = $cfg[$k] } }
 
     # Depth has to clear Templates -> profile -> Design -> element -> value.
-    ($out | ConvertTo-Json -Depth 12) | Set-Content -LiteralPath $ConfigPath -Encoding UTF8
+    Write-TextFileAtomic -Path $ConfigPath -Lines @($out | ConvertTo-Json -Depth 12)
 
     # The mirror was just stripped from $cfg; put it back so the running UI
     # keeps reading live values.

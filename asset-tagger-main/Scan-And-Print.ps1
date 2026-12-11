@@ -33,6 +33,25 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Run.cmd starts PowerShell with its console hidden, so an error at start-up
+# (a broken config.json, a missing part) used to leave nothing on screen and
+# a hidden window waiting on a key press. Any error that ends the script is
+# shown in a message box instead. The command-line checks print to the console
+# as before.
+$script:ShowFatalBox = -not ($SelfTest -or $TestImport -or $TestTemplate -or $UiTest -or $ImportExisting)
+trap {
+    if ($script:ShowFatalBox) {
+        try {
+            Add-Type -AssemblyName System.Windows.Forms
+            $where = if ($_.InvocationInfo -and $_.InvocationInfo.ScriptName) { "`r`n`r`n($(Split-Path -Leaf $_.InvocationInfo.ScriptName), line $($_.InvocationInfo.ScriptLineNumber))" } else { '' }
+            [void][System.Windows.Forms.MessageBox]::Show(
+                "The Asset Tagging Station stopped with an error:`r`n`r`n$($_.Exception.Message)$where",
+                'Asset Tagging Station', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        } catch { }
+    }
+    break
+}
+
 # The station is split into parts in lib\station\, dot-sourced below in order,
 # so they share this script's variables. In them $PSScriptRoot would be
 # lib\station, so they use these instead.

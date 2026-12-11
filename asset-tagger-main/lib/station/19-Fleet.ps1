@@ -416,7 +416,7 @@ function Update-GoogleDeviceCache {
     $lines = New-Object System.Collections.ArrayList
     [void]$lines.Add($script:GoogleCacheColumns -join ',')
     foreach ($d in $rows) { [void]$lines.Add((($script:GoogleCacheColumns | ForEach-Object { ConvertTo-CsvField ([string]$d[$_]) }) -join ',')) }
-    Set-Content -LiteralPath $script:GoogleDevicesPath -Value $lines -Encoding UTF8
+    Write-TextFileAtomic -Path $script:GoogleDevicesPath -Lines @($lines)
     return @{ Count = $rows.Count; Ous = $ous; Path = $script:GoogleDevicesPath }
 }
 

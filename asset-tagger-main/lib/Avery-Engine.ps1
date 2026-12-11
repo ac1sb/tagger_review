@@ -350,6 +350,7 @@ function Save-AveryQueue {
     if ($script:AveryQueueSuspend) { return }
     $path = [string]$script:AveryQueuePath
     if (-not $path) { return }
+    $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
     $q = { param($v) '"' + ("$v" -replace '"', '""') + '"' }
     $lines = New-Object System.Collections.ArrayList
     [void]$lines.Add($script:AveryQueueHeader)

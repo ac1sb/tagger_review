@@ -274,7 +274,7 @@ function Get-OldListPlan {
         $inPool = $false
         if ($a) {
             $pm = Get-AssetIdMatch $a
-            if (($pm -and ($script:Pool -contains $pm)) -or ($script:Pool -contains $a)) {
+            if (($pm -and (Get-PoolIndex $pm) -ge 0) -or (Get-PoolIndex $a) -ge 0) {
                 [void]$plan.Skipped.Add("Row $($it.Row): asset ID $a is in this station's own asset ID list - those are kept for new devices, so the import leaves this row out")
                 continue
             }

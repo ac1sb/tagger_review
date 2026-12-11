@@ -106,7 +106,7 @@ function Set-GoogleCacheDevice($Device) {
         [void]$lines.Add((($script:GoogleCacheColumns | ForEach-Object { ConvertTo-CsvField ([string]$r.$_) }) -join ','))
     }
     [void]$lines.Add((($script:GoogleCacheColumns | ForEach-Object { ConvertTo-CsvField ([string]$dv[$_]) }) -join ','))
-    Set-Content -LiteralPath $p -Value $lines -Encoding UTF8
+    Write-TextFileAtomic -Path $p -Lines @($lines)
     try { (Get-Item -LiteralPath $p).LastWriteTimeUtc = $was } catch { }
     $script:GoogleCacheVersion++
 }
@@ -490,7 +490,7 @@ function Get-WorkspaceCheck {
             $r.Text = "Google has asset ID $ga on serial $sn, but the station has $t on serial $($script:AssignedById[$t]). $fix Check the label on the device, then correct Google or the station."
             return $r
         }
-        if ($script:OldByAsset -and @($script:OldByAsset.Keys | Where-Object { $_ -eq $ga }).Count) {
+        if ($script:OldByAsset -and $script:OldByAsset.ContainsKey($ga)) {
             $r.Title = 'WAITING ON THE OLD LIST'
             $r.Text = "$ga is on the old list, waiting for its serial. Nothing was done. In Tag new devices, scan its label, then serial $sn, to link them."
             return $r

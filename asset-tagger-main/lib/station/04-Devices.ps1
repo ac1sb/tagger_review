@@ -91,7 +91,7 @@ function Get-ReplacementPlan {
         $plan.Message = "$asset is already on another device (serial $($script:AssignedById[$asset])). One asset ID can only be on one device."
         return $plan
     }
-    $inPool = @($script:Pool | Where-Object { $_ -eq $asset } | Select-Object -First 1)
+    $inPool = @(Get-PoolSpelling $asset | Where-Object { $_ })
     if ($inPool.Count -gt 0) {
         $plan.AssetId = [string]$inPool[0]; $plan.Action = 'record'; $plan.Kind = 'from the pool'
         $plan.Message = "$($inPool[0]) has not been used yet - it is still in this station's list. Printing puts it on this device, so it will be recorded against $serial and taken off the list."
@@ -129,8 +129,8 @@ function Invoke-LabelReplacement {
 
     # The ID as the pool spells it (a typed ID may differ in case).
     if ($Plan.Action -eq 'record') {
-        $exact = @($script:Queue | Where-Object { $_ -eq $a } | Select-Object -First 1)
-        if ($exact.Count -gt 0) { $a = [string]$exact[0] }
+        $exact = Get-PoolSpelling $a
+        if ($exact -and $script:Queue.Contains($exact)) { $a = $exact }
     }
     # Every row this replacement needs, in one write, before the station
     # changes its own state - as a scan does. If the write fails, a label
@@ -199,7 +199,8 @@ function Get-AssetIdMatch([string]$Value) {
     if ($v -eq '') { return '' }
     $key = Find-TaggedAssetId $v
     if ($key) { return $key }
-    foreach ($x in $script:Pool) { if ($x -eq $v) { return [string]$x } }
+    $p = Get-PoolSpelling $v
+    if ($p) { return $p }
     if ($script:OldByAsset -and $script:OldByAsset.ContainsKey($v)) {
         foreach ($k in $script:OldByAsset.Keys) { if ($k -eq $v) { return [string]$k } }
     }
@@ -236,7 +237,7 @@ function Get-ReassignPlan {
     }
     $key = Find-TaggedAssetId $asset
     if (-not $key) {
-        $inPool = @($script:Pool | Where-Object { $_ -eq $asset } | Select-Object -First 1)
+        $inPool = @(Get-PoolSpelling $asset | Where-Object { $_ })
         if ($inPool.Count -gt 0) {
             $plan.Action = 'not-tagged'
             $plan.Message = "$($inPool[0]) is not on any device yet - it is still available. To tag a device, scan it on the main screen."
@@ -372,14 +373,23 @@ function Invoke-Untag {
 
     $queued = Get-AveryQueuedItem $a
 
-    # An ID going back on the list can't stay with a student.
+    # The Void row first: if it can't be saved nothing has changed, not even
+    # the hand-out record.
+    Add-AssignmentRow $a $old 'Void' "untagged$why$suffix"
+
+    # An ID going back on the list can't stay with a student. The pairing is
+    # still in memory here, so the Returned row carries the serial.
     $wasWith = ''
     if ($script:IssuedByAsset -and $script:IssuedByAsset.ContainsKey($a)) {
-        $wasWith = " It was handed out to $($script:IssuedByAsset[$a].Name); it is now checked in."
-        $null = Invoke-Return -AssetId $a -Note "untagged$why$suffix"
+        $name = $script:IssuedByAsset[$a].Name
+        try {
+            $null = Invoke-Return -AssetId $a -Note "untagged$why$suffix"
+            $wasWith = " It was handed out to $name; it is now checked in."
+        } catch {
+            $wasWith = " It is still recorded as handed out to $name - the check-in could not be saved ($($_.Exception.Message)). Check it in by hand."
+        }
     }
 
-    Add-AssignmentRow $a $old 'Void' "untagged$why$suffix"
     # Off the waiting Avery sheet only now that the Void is saved. A queue
     # file that can't be saved still drops it at the next start, since the
     # pairing is no longer recorded.
@@ -390,11 +400,11 @@ function Invoke-Untag {
 
     # Back into the queue where it sits in the pool, so the list reads in
     # order; an ID from outside the pool never joins the queue.
-    $pos = [Array]::IndexOf([object[]]$script:Pool, $a)
+    $pos = Get-PoolIndex $a
     if ($pos -ge 0 -and -not $script:Queue.Contains($a)) {
         $at = $script:Queue.Count
         for ($i = 0; $i -lt $script:Queue.Count; $i++) {
-            if ([Array]::IndexOf([object[]]$script:Pool, $script:Queue[$i]) -gt $pos) { $at = $i; break }
+            if ((Get-PoolIndex $script:Queue[$i]) -gt $pos) { $at = $i; break }
         }
         $script:Queue.Insert($at, $a)
     }
@@ -1659,7 +1669,7 @@ function Save-Roster {
     if (-not $Plan) { $Plan = Get-RosterImportPlan -Rows $Rows -IdColumn $IdColumn -NameColumn $NameColumn -FirstColumn $FirstColumn -LastColumn $LastColumn `
                                                    -GradeColumn $GradeColumn -HomeroomColumn $HomeroomColumn -EmailColumn $EmailColumn }
     if ($Plan.Count -eq 0) { throw "No usable student IDs found in column '$IdColumn'." }
-    Set-Content -LiteralPath $script:StudentsPath -Value @($Plan.Lines) -Encoding UTF8
+    Write-TextFileAtomic -Path $script:StudentsPath -Lines @($Plan.Lines)
     Initialize-Students
     return $Plan
 }

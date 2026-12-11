@@ -40,7 +40,7 @@ function Get-FunctionText {
     throw "function $Name not closed"
 }
 foreach ($fn in @('ConvertTo-CsvField', 'Get-CleanSerial', 'Add-LogLines', 'Format-AssignmentRow', 'Add-AssignmentRow', 'Initialize-Data', 'Get-AssignmentHistory',
-                  'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-ReassignPlan', 'Get-AveryQueuedItem', 'Invoke-Reassign', 'Invoke-Untag',
+                  'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling', 'Write-TextFileAtomic', 'Get-ReassignPlan', 'Get-AveryQueuedItem', 'Invoke-Reassign', 'Invoke-Untag',
                   'Show-ReassignDialog', 'Get-SelectedTaggedId', 'Read-Reason')) {
     . ([scriptblock]::Create((Get-FunctionText $src $fn)))
 }

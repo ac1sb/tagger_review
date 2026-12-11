@@ -7,7 +7,7 @@ Reviewed: commit `ea4c071` ("Add files via upload"), 99 files, about 33.5k lines
 - **Read closely:** `Scan-And-Print.ps1`, `lib/station/01-Config`, `02-Records`, `04-Devices` (replacement labels, reassign, untag, students, schools), `05-Backup`, `06-AssetImport`, `07-Printing`, `08-WindowBase` (station lock), `14-Tagging` (the scan → print → record path), the sign-in and update parts of `17-Google`, `lib/Avery-Engine.ps1` (the sheet queue), the trust setup in `lib/Dymo-Engine.ps1`, the `.cmd` launchers, `tools/Start-Demo.ps1`, and all of `enroll-stick/`.
 - **Pattern searches only:** the rest of the UI modules (`09`–`13`, `15`, `16`, `18`–`22`), `03-OldList`, the Avery designer and the label preview. These got searches for specific risky patterns, not a line-by-line read.
 - **Documentation:** the station's `README.md` (all 2,263 lines) and the first part of the enroll-stick README. Findings were checked against what the README says the app should do. Where the README already documents a behaviour as intended, the finding was downgraded or reworded. Where the README makes a promise the code doesn't keep, that is noted. `Help.html` was not read.
-- **Tests:** the enroll-stick Python tests pass (`pytest`: 60 passed). The PowerShell suites (`tests/Run-Tests.ps1`) need Windows, WinForms and b-PAC, so they were **not run**. Every PowerShell finding below comes from reading the code.
+- **Tests:** the enroll-stick Python tests pass (`pytest`: 60 passed). The PowerShell suites (`tests/Run-Tests.ps1`) need Windows, WinForms and b-PAC, so they were **not run**. Every PowerShell finding below comes from reading the code. The fixes since then were checked by running the logic parts of the regression tests (`AveryQueueTest`, `SerialPrefixTest`, `RecordSafetyTest`, and the non-UI parts of `StudentTest` and `AssetTagTest`) under PowerShell 7 on Linux. The UI suites and anything that needs WinForms, Excel or a printer still need a Windows run.
 
 Overall the code is careful. It is defensive and well commented, and the main design is sound: an append-only log that is replayed at startup, printing before recording, a lock for a single station, a test sandbox, and PKCE + DPAPI for Google sign-in. Most findings are edge cases in error paths, where the in-memory state, the log and the physical labels can drift apart.
 
@@ -51,29 +51,33 @@ The shortened value still passes `SerialPattern`, so the wrong serial is printed
 **4. Replacement labels and untag change memory before the log write succeeds, and use two separate writes.**
 - `04-Devices.ps1`, `Invoke-LabelReplacement` (action `record`): the ID is removed from `Queue` and `AssignedById` / `AssignedBySerial` are set *before* `Add-AssignmentRow`. If the write throws (file locked), the window shows the device as tagged but the log doesn't have it; after a restart the ID is back in the pool even though a label is on a device. The `Assigned` and `Reprint` rows are also two writes, not one `Add-LogLines` call, so a failure between them leaves half a record. `Invoke-Reassign` already does this properly: one write, then update memory.
 - `04-Devices.ps1`, `Invoke-Untag`: the Avery queue item is removed and the student is checked in (`Invoke-Return` writes `issues.csv`) *before* the `Void` row is written. If the `Void` write fails, the student is checked in, the label is off the sheet, and the device is still tagged.
-**Status: partly fixed.** `Invoke-LabelReplacement` now writes both rows in one call before changing state. `Invoke-Untag` now takes the Avery label off only after the `Void` is saved, but it still checks the student in (`issues.csv`) before writing the `Void`.
+**Status: fixed.** `Invoke-LabelReplacement` writes both rows in one call before changing state. `Invoke-Untag` writes the `Void` first, then checks the student in; if only the check-in can't be saved, the device is still untagged and the banner says to check it in by hand. README updated. Covered by `tests/regression/RecordSafetyTest.ps1`.
 
 The README section "Errors and locked files" promises "Each action is saved before the station changes its own state". Tagging and reassign keep that promise; these two paths don't.
 *Fix:* follow the `Invoke-TagScan` / `Invoke-Reassign` order everywhere: print, write every log row in one `Add-LogLines` call, then update memory and the UI.
 
 **5. The launchers hide the console, so a startup error leaves an invisible process waiting forever.**
 `Run.cmd`, `Run-32bit.cmd`, `Demo.cmd`.
+**Status: fixed.** `Scan-And-Print.ps1` has a script-level `trap` that shows any error that ends the script in a message box (not for `-SelfTest`, `-TestImport`, `-TestTemplate`, `-ImportExisting` or `-UiTest`, which print to the console). The launchers no longer `pause`.
 `powershell -WindowStyle Hidden` hides the console window that `cmd` shares. If the script exits with an error, the `echo` and `pause` that follow run in that hidden window: the user sees nothing and a `cmd.exe` stays waiting for a key that can never be pressed.
 This happens on any error before WinForms loads. One realistic example: `config.json` half-written or broken by a hand edit, because `ConvertFrom-Json` in `01-Config.ps1:78` throws with `$ErrorActionPreference = 'Stop'`.
 *Fix:* drop the `pause` in the hidden launchers and show the error from PowerShell instead (wrap `01-Config` loading in try/catch and show a `MessageBox`), or launch with `-WindowStyle Minimized`. See also #7.
 
 **6. The Excel import loses leading zeros from numeric asset IDs.**
 `06-AssetImport.ps1`, `Format-CellValue` / `Read-ExcelFile`.
+**Status: fixed.** Each column's `NumberFormat` is read once (cell by cell only in a column with mixed formats) and applied to whole numbers when it is a digit format such as `00000` or `"SV-"0000`. Covered by `RecordSafetyTest.ps1` (the formatting; the COM read needs Excel).
 `Value2` returns numbers as `double`, which is turned into `[long]`. A sheet holding `000123` as a number formatted `000000` is imported as `123`. That doesn't match the physical tags or the asset system. The README's troubleshooting section says turning numeric cells into plain integers is deliberate (so IDs don't import as `1.00101E+05`). That reasoning holds, but it doesn't consider zero-padded IDs, and the README's own example run (`SVSU-00098`) shows padding is in use at this site.
 *Fix:* read `Range.Text` (the displayed value) for numeric cells, or read `Value2` and the `NumberFormat` and pad when the format is all zeros. At least warn when imported IDs have different lengths.
 
 **7. Files that are rewritten in place aren't written atomically.**
 `Save-Config` (`01-Config.ps1:270`), `Save-Pool` (`06:126`), `Save-Roster` (`04:1623`), `Save-Carts` (`18:76`), the Google device cache (`19:419`, `21:109`).
+**Status: fixed.** New `Write-TextFileAtomic` (`02-Records.ps1`): writes `<file>.tmp`, swaps it in with `File.Replace` (copy-over fallback where a share can't swap), retries for about 3 seconds on a lock, still UTF-8 with a BOM. Used by all of the above and by the Google sign-in file.
 `Set-Content` truncates the file and then writes it. A crash, power loss or sync-client lock part-way through leaves a truncated file. For `config.json` that stops the station starting (see #5). For `asset_ids.csv` it shrinks the pool. Backups help, but only if someone notices.
 *Fix:* add a helper that writes to `<file>.tmp` and then calls `[IO.File]::Replace(tmp, file, file.bak)`, or `Move-Item -Force` when the file doesn't exist yet. Use it for every whole-file rewrite.
 
 **8. The DYMO certificate callback is a PowerShell scriptblock, installed for the whole process.**
 `lib/Dymo-Engine.ps1:63`, `Initialize-DymoTrust`.
+**Status: fixed.** The callback is a compiled C# class (`AssetTagger.LoopbackTrust`) that asks any earlier callback first and otherwise accepts a bad certificate only on loopback. TLS 1.2 is added with `-bor`, and only when .NET isn't choosing the protocol itself (`SystemDefault`).
 - .NET can call `ServerCertificateValidationCallback` on a thread with no PowerShell runspace. That gives "There is no Runspace available to run scripts in this thread", a known cause of intermittent HTTPS failures. Once DYMO has been used, every HTTPS request in the process goes through this callback, including the Google API calls.
 - It also *replaces* `SecurityProtocol` with exactly `Tls12 | Tls11`, which turns off anything else (TLS 1.3 included) for Google too.
 
@@ -81,6 +85,7 @@ This happens on any error before WinForms loads. One realistic example: `config.
 
 **9. Imported CSV files are probably read with the wrong encoding.**
 `06-AssetImport.ps1`, `Read-TabularFile`, and the roster import.
+**Status: fixed** for external imports. New `Read-TextFileAuto` (`02-Records.ps1`): a BOM decides, else strict UTF-8, else the ANSI code page. `Read-TabularFile` (assets, roster) and `Read-CsvRecords` (the old list, record checks) use it. The station's own files keep `Import-Csv`, since they are always written with a BOM. Covered by `RecordSafetyTest.ps1`.
 The station's own files are written with a BOM, so they read back correctly. Exports from a student system or asset system are often UTF-8 with no BOM. Windows PowerShell 5.1's `Import-Csv` and `Get-Content` then likely read them in the ANSI code page, so names like *José* turn into mojibake in `students.csv`, on labels and in Google `annotatedUser` / location text. None of the 37 `Import-Csv` calls sets `-Encoding`.
 *Fix:* detect the encoding (check for a BOM, try strict UTF-8 and fall back to ANSI if it fails) and pass `-Encoding` explicitly, at least for external imports. Add a test with a UTF-8 roster that has no BOM.
 
@@ -88,6 +93,7 @@ The station's own files are written with a BOM, so they read back correctly. Exp
 
 **10. The station lock doesn't work across PCs on a synced folder.**
 `08-WindowBase.ps1`, `Lock-Station`; README "Safeguards".
+**Status: mitigated.** The README now limits the lock claim to SMB shares and says to keep `data\` out of synced folders. At start-up a **RECORDS IN A SYNCED FOLDER** banner warns when `data\` is in Google Drive, OneDrive or Dropbox (`Get-SyncedFolderName`).
 The README and the code comment both say a second copy "on another PC pointed at the same folder" is refused. That holds for an SMB share, but **not** for Google Drive, OneDrive or Dropbox: sync clients don't carry over open file handles. Two PCs whose `data\` lives in a synced folder can both start, hand out the same asset IDs, and make the sync client create conflicting copies of `assignments.csv`.
 This is Low, not Medium, because the README's setup keeps `data\` on local disk and only the *backups* go to Drive. It only bites if someone puts the whole station folder in Drive to share it between PCs, which the "another PC" wording invites.
 *Fix:* say in the README and Help that the records must be on local disk or an SMB share, never a synced folder. Also warn at startup if `AssignPath` is inside My Drive or OneDrive; the path checks in `Get-SyncClientProblem` already do this matching.
@@ -109,6 +115,7 @@ There are 18 places that call `[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ
 *Fix:* only remove when `AssignedBySerial[$r.Serial] -eq $r.AssetID`.
 
 **15. Excel COM objects aren't fully released.**
+**Status: fixed** along with #6.
 `Read-ExcelFile` releases `$excel` but not `$wb`, `$ws` or `$used`, so `EXCEL.EXE` can stay running in the background after an import. Release each object in reverse order, then call `[GC]::Collect(); [GC]::WaitForPendingFinalizers()`.
 
 **16. `-TestTemplate` measures against the active profile's object names, not the template being tested.**
@@ -130,6 +137,8 @@ In `code.py`, `main()` calls `keys.kbd.release_all()` in the `except`. If that a
 
 ## Where the README and the code disagree
 
+**Status: fixed in the README**, apart from the last point (the operator/developer split), which is a bigger job. The README also now covers the new behaviour: the Avery queue file, the synced-folder warning, encodings and Excel leading zeros, and the start-up error box.
+
 Found while reading the README against the code. None of these is a bug in the code by itself, but each one will mislead whoever reads the README next.
 
 - **Is the roster backed up?** The Students "Privacy" paragraph says "The roster itself is deliberately not backed up". The Backups section says it is ("The roster is in the backups because..."), and the code (`Get-BackupFiles`) does back up `students.csv`. The Privacy paragraph is the out-of-date one. That matters, because it's the paragraph someone checking where student names end up would read.
@@ -139,6 +148,26 @@ Found while reading the README against the code. None of these is a bug in the c
 - **The station lock across PCs** (see #10): the README promises more than a lock file can do on a synced folder.
 - **Troubleshooting "The template has no object named 'AssetID'"** says to run `List-TemplateObjects.ps1` and edit `config.json`. The rest of the README (and the app) now does this through **Labels... > Edit design...**, which reads the names and writes the config. Point the troubleshooting entry there.
 - **The README is also a developer guide.** Much of it (function names, `$script:` variables, file-by-file internals) is written for whoever maintains the code, mixed in with operator instructions. That's useful, but it makes the operator parts hard to find. Splitting it into an operator guide and a developer guide would help (see Improvements).
+
+## Speed
+
+Measured with a 10,000-ID pool (PowerShell 7 on Linux; Windows PowerShell 5.1 is slower, so the gains there are larger):
+
+| What | Before | After |
+|---|---|---|
+| Is a scanned value one of the pool's IDs? (`Get-AssetIdMatch`, every scan) | ~7 ms, a walk over every ID | ~1 ms, one lookup |
+| Counter line after every scan (`Update-Counters`) | ~49 ms, pipeline over the pool | ~9 ms, plain loop |
+| Loading the pool at start-up (`Initialize-Data`) | ~180 ms | ~40 ms |
+
+**Done:**
+- A pool index (`Get-PoolLookup` / `Get-PoolIndex` / `Get-PoolSpelling` in `02-Records.ps1`), rebuilt whenever `$script:Pool` is replaced. It replaces the linear scans and `$script:Pool | Where-Object` in `Get-AssetIdMatch`, `Get-ReplacementPlan`, `Get-ReassignPlan`, `Invoke-LabelReplacement`, the old-list link (`12-Scanning.ps1`) and the old-list import plan (`03-OldList.ps1`). That plan called `Get-AssetIdMatch` once per row, so importing N rows against a pool of M IDs was N x M.
+- `Invoke-Untag` called `[Array]::IndexOf` on the pool once per queued ID (quadratic). It now uses the index.
+- `$script:OldByAsset.Keys | Where-Object` is replaced by `ContainsKey` in the Google sync check and the old-list link.
+
+**Still worth a look:**
+- `Find-TaggedAssetId` walks every key on a hit to get the stored spelling. It's cheap on a miss, and hits are rare in bulk loops, but a spelling map kept next to `AssignedById` would make it constant.
+- `Update-Counters` also calls `Get-DeviceCondition` and `Test-SpareDevice` for every tagged device after every scan. Keeping the spare/out-of-service counts up to date as they change would avoid that.
+- `Get-ListIds` in Tag mode filters the pool through a pipeline on every full list rebuild.
 
 ## Improvements
 
@@ -154,7 +183,7 @@ Found while reading the README against the code. None of these is a bug in the c
 
 **Testing and CI**
 - The PowerShell suites can only run on Windows. A GitHub Actions `windows-latest` job could run `tests\Run-Tests.ps1` (the UI suites already run headless through `-UiTest`). Stub b-PAC, which DryRun already avoids, and add `pytest enroll-stick/tests` to the same workflow.
-- Add regression tests for #1 (Avery plus a locked log), #3 (an `SN…` serial), #6 (zero-padded Excel IDs) and #10 (UTF-8 roster with no BOM).
+- ~~Add regression tests for #1 (Avery plus a locked log), #3 (an `SN…` serial), #6 (zero-padded Excel IDs) and #9 (UTF-8 roster with no BOM).~~ Done: `AveryQueueTest.ps1`, `SerialPrefixTest.ps1`, `RecordSafetyTest.ps1`.
 - Add PSScriptAnalyzer (`Invoke-ScriptAnalyzer -Recurse`) to CI. It would also flag the 58 empty `catch { }` blocks. Most look intentional, but those in write paths should at least log.
 
 **Structure and maintainability**

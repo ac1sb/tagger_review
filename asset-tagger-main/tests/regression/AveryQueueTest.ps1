@@ -19,7 +19,7 @@ function Get-FunctionText([string]$Text, [string]$Name) {
 
 # The real engine: the queue and its file.
 . (Join-Path $libDir 'Avery-Engine.ps1')
-foreach ($fn in 'ConvertTo-CsvField', 'Format-AssignmentRow', 'Get-CleanSerial', 'Find-TaggedAssetId', 'Get-AssetIdMatch',
+foreach ($fn in 'ConvertTo-CsvField', 'Format-AssignmentRow', 'Get-CleanSerial', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling', 'Write-TextFileAtomic',
                 'Get-AveryQueuedItem', 'Save-AveryQueueIfAny', 'Remove-AveryQueuedLabel', 'Invoke-Untag', 'Invoke-Reassign',
                 'Invoke-LabelReplacement', 'Invoke-TagScan') {
     . ([scriptblock]::Create((Get-FunctionText $src $fn)))

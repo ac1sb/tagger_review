@@ -224,6 +224,19 @@ function Get-SyncClientProblem {
     return "$($client.Name) is not running"
 }
 
+function Get-SyncedFolderName {
+    # 'Google Drive', 'OneDrive' or 'Dropbox' when $Path is inside one of
+    # their synced folders, else ''. The records must not be: sync apps don't
+    # carry file locks between PCs, so station.lock would not stop a second
+    # station (see Lock-Station).
+    param([string]$Path)
+    if (-not $Path) { return '' }
+    if ($Path -match '(?i)\\My Drive(\\|$)|\\Google Drive(\\|$)|\\GoogleDrive') { return 'Google Drive' }
+    if ($Path -match '(?i)\\OneDrive( - [^\\]+)?(\\|$)') { return 'OneDrive' }
+    if ($Path -match '(?i)\\Dropbox(\\|$)') { return 'Dropbox' }
+    return ''
+}
+
 function Get-BackupStatusText {
     # One line for the main window, and whether it needs attention.
     $parts = @()

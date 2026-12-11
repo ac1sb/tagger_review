@@ -958,9 +958,9 @@ function Invoke-OldLink {
     #>
     param([string]$AssetId, [string]$Serial, $Old, [string]$How)
     $a = $AssetId
-    $p = @($script:Pool | Where-Object { $_ -eq $a } | Select-Object -First 1)
-    if ($p.Count) { $a = [string]$p[0] }
-    elseif ($script:OldByAsset) { $o = @($script:OldByAsset.Keys | Where-Object { $_ -eq $a } | Select-Object -First 1); if ($o.Count) { $a = [string]$o[0] } }
+    $p = Get-PoolSpelling $a
+    if ($p) { $a = $p }
+    elseif ($script:OldByAsset -and $script:OldByAsset.ContainsKey($a)) { foreach ($k in $script:OldByAsset.Keys) { if ($k -eq $a) { $a = [string]$k; break } } }
     Add-AssignmentRow $a $Serial 'Assigned' "old list: $How"
     if ($script:Queue.Contains($a)) { $script:Queue.Remove($a) }
     $script:AssignedById[$a]          = $Serial

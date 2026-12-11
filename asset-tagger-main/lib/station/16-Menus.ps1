@@ -494,6 +494,11 @@ function Initialize-Ui {
         # Tag devices: a plain Ready. Any other mode shows its own banner.
         if ($script:ScanMode -eq 'Tag') { Set-Status 'Ready' "Labels print to $where." 'idle' } else { Set-ScanMode $script:ScanMode }
     }
+    # The records in a synced folder: station.lock can't keep a second PC out.
+    $syncedBy = Get-SyncedFolderName (Split-Path -Parent $script:AssignPath)
+    if ($syncedBy) {
+        Set-Status 'RECORDS IN A SYNCED FOLDER' "The records ($(Split-Path -Parent $script:AssignPath)) are in a $syncedBy folder. $syncedBy does not pass file locks between PCs, so a second station using this folder would not be stopped and could hand out the same asset IDs. Move data\ to this PC's own disk (or a network share) and point config.json at it; keep only BackupFolder in $syncedBy." 'warn'
+    }
     # Avery labels carried over from the last session: say so, since they are
     # recorded as tagged but are not on paper yet.
     $aq = $script:AveryQueueRestored

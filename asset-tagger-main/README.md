@@ -1,4 +1,4 @@
-# Asset Tagging Station
+﻿# Asset Tagging Station
 
 Scan the serial barcode on a device box, get a printed label carrying the asset
 ID and the serial, and have the pairing recorded — one scan per device, no
@@ -273,6 +273,11 @@ are read through Excel itself, **opened read-only** — so this works even if th
 workbook is already open in another window. That was the whole original problem
 and it does not apply here.
 
+Text files are read in the encoding they were saved in: UTF-8 with or without
+a BOM, UTF-16 ("Unicode text") or the PC's ANSI code page, so accented names
+in a roster come through. In Excel, a number shown with leading zeros (`00042`
+in a column formatted `00000`) is read as it is shown, not as `42`.
+
 Once you pick a file you get a dialog that:
 
 - lists every column in the file
@@ -285,7 +290,8 @@ Once you pick a file you get a dialog that:
 If nothing is auto-detected, the dialog says so and waits for you to choose.
 
 Blanks are skipped and duplicates are collapsed automatically. The result is
-written to `asset_ids.csv` in this folder, so it persists across restarts.
+written to `data\asset_ids.csv` (`AssetIdCsv` in `config.json`), so it persists
+across restarts.
 
 > Importing never un-tags anything. Assignments live in `assignments.csv`, and
 > an ID that's already been used stays used even if you re-import the list.
@@ -658,7 +664,7 @@ Dimensions in `avery-layouts.json` are tagged with where they came from.
 derived and has not been confirmed. Either way, calibrate:
 
 ```powershell
-.\New-AveryCalibration.ps1 -Product 5160 -Printer 'Your LaserJet'
+.\tools\New-AveryCalibration.ps1 -Product 5160 -Printer 'Your LaserJet'
 ```
 
 Print that on **plain paper** and hold it against a real sheet. The page carries
@@ -669,15 +675,15 @@ is scaling the page and no layout will ever line up until you turn off
 Other commands:
 
 ```powershell
-.\New-AveryCalibration.ps1 -List
+.\tools\New-AveryCalibration.ps1 -List
 ```
 
 ```powershell
-.\New-AveryCalibration.ps1 -Validate
+.\tools\New-AveryCalibration.ps1 -Validate
 ```
 
 ```powershell
-.\New-AveryCalibration.ps1 -Product 5366 -Preview
+.\tools\New-AveryCalibration.ps1 -Product 5366 -Preview
 ```
 
 ### Durability
@@ -962,12 +968,20 @@ wider and would have ended at 282.6 pt, 1.3 mm past the printable end.
 
 **One station at a time.** At start-up the station opens `station.lock`
 (beside the logs) and holds it, write-locked, until it closes. A second copy,
-on this PC or on another PC pointed at the same folder, cannot open the file
-and stops with "The station is already open on PC (user, opened time)",
+on this PC or on another PC using the same folder over a network share (SMB),
+cannot open the file and stops with "The station is already open on PC (user, opened time)",
 bringing the open window to the front when it is on this PC. Windows releases
 the file when the process ends, including a crash, so the lock is never left
 behind. `-UiTest` skips it. A folder where the lock file cannot be created for
 another reason (read-only) does not stop the station.
+
+**Keep `data\` out of synced folders.** Google Drive, OneDrive and Dropbox do
+not pass file locks between PCs, so two stations sharing a synced `data\`
+folder would both start and hand out the same asset IDs, and the sync app
+would make conflicting copies of `assignments.csv`. Keep the records on the
+station's own disk (the default) or a network share; only `BackupFolder`
+belongs in Drive. The station warns at start-up when `data\` is inside My
+Drive, Google Drive or OneDrive.
 
 **Record check.** `Get-RecordProblems` replays `assignments.csv` and
 `issues.csv` read-only (opened with sharing, parsed with TextFieldParser so
@@ -1033,7 +1047,7 @@ skipped), repeated IDs and whether their names differ (the first is kept),
 students with no name, IDs that are also asset IDs, and students who hold a
 device now but are missing from the new list (their devices stay out).
 
-**Check-up report** (Report... > Check-up report..., on demand). Pick a date
+**Check-up report** (Reports > Check-up report..., on demand). Pick a date
 range (local dates, inclusive; default today). It writes
 `reports\checkup-report-<time>.html`: devices out now with days out and
 whether the student is on the roster; open exceptions; partly imported
@@ -1061,6 +1075,21 @@ own state:
 * **Reassign** - the Void and Assigned rows are written together in one write,
   so a pairing is never half-changed. If the corrected label printed but the
   save failed, the window says so; click Reassign again with printing unticked.
+* **Replacement label** - the Assigned row (for an unused pool ID) and the
+  Reprint row are written together, before the ID leaves the list. On an
+  Avery sheet, a label queued for a save that failed is taken off the sheet.
+* **Untag** - the Void row is written first. If it can't be saved, nothing
+  changes, not even the hand-out. If the device was handed out and only its
+  check-in can't be saved, the banner says so: check it in by hand.
+
+Files the station rewrites whole - `config.json`, `asset_ids.csv`,
+`students.csv`, `carts.csv`, `avery-queue.csv` and the saved copy of Google's
+list - are written to a `.tmp` file first and then swapped in, so a crash or a
+full disk never leaves one half-written.
+
+If the station can't start at all (a broken `config.json`, a missing file in
+`lib\`), it says why in a message box. `Run.cmd` hides its console window, so
+it no longer waits on an invisible "Press any key".
 
 ## Duplicate protection
 
@@ -1424,9 +1453,10 @@ a *Handed out and checked in* history, newest first. **Export CSV** is unchanged
 two columns, serial and asset number.
 
 **Privacy.** `issues.csv` holds student names and IDs, and it is backed up like
-`assignments.csv`, including to `BackupFolder`. If that is a personal Google
-Drive, check that your district allows student records there; a district
-shared drive is the safer home. The roster itself is deliberately not backed up.
+`assignments.csv`, including to `BackupFolder`. So is the roster
+(`students.csv`; see [Backups](#backups)). If that is a personal Google Drive,
+check that your district allows student records there; a district shared drive
+is the safer home. `google-signin.dat` is never backed up.
 
 ### Schools: staging, location and OU
 
@@ -2082,7 +2112,7 @@ cutter.
 | `Status` | `Assigned`, `Void`, or `Reprint` (a replacement label; changes no pairing) |
 | `TimestampUtc` | |
 | `Operator` | Windows username |
-| `Notes` | Whatever was in the Batch / PO box |
+| `Notes` | Whatever was in the Batch / PO box, after any note the station adds (`voided: <reason>`, `reassigned from <serial>`, `imported from <file>`...) |
 
 To get this back into your spreadsheet, import it when you're done. A void
 or a reassign adds rows for the same ID rather than changing the old ones, so
@@ -2110,7 +2140,8 @@ The station copies every record it keeps into a timestamped folder
 (`yyyyMMdd-HHmmss`): `assignments.csv`, `issues.csv`, `asset_ids.csv`,
 `students.csv` (the roster), `old-list.csv`, `device-status.csv`,
 `imports.csv`, `import-followups.csv`, `device-places.csv`, `device-staging.csv`, `schools.csv`, `google-changes.csv`,
-`avery-queue.csv` and `config.json`.
+`google-pending.csv`, `google-exceptions.csv`, `carts.csv`, `cart-log.csv`,
+`avery-queue.csv` and `config.json` (`Get-BackupFiles` in `05-Backup.ps1`).
 
 - **when it starts**, **every `BackupEveryMinutes`** (default 10) while it is
   open, and **when it closes**;
@@ -2237,8 +2268,10 @@ The SDK isn't installed, or it's registered for the other bitness. Try
 `Run-32bit.cmd`.
 
 **"The template has no object named 'AssetID'"**
-The objects in your `.lbx` aren't named, or are named differently. Run
-`List-TemplateObjects.ps1` and update `config.json` to match.
+The objects in your `.lbx` aren't named, or are named differently. Open
+**Labels... > Edit design...** and pick the template again: it reads the names
+in the file and lets you map each one. `tools\List-TemplateObjects.ps1` (or
+`Scan-And-Print.ps1 -TestTemplate`) lists them from the command line.
 
 **`Run.cmd` does nothing — no window, no error (fixed 2026-12-04)**
 If b-PAC is registered only for 32-bit, `Run.cmd` starts in 64-bit, finds it

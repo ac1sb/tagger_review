@@ -232,7 +232,7 @@ function Save-GoogleSignIn([string]$RefreshToken, [string]$Email, [string]$Scope
         WindowsUser = "$env:USERDOMAIN\$env:USERNAME"
         Token     = (ConvertFrom-SecureString -SecureString $sec)   # DPAPI, this user on this PC
     }
-    ($o | ConvertTo-Json) | Set-Content -LiteralPath $script:GoogleSignInPath -Encoding UTF8
+    Write-TextFileAtomic -Path $script:GoogleSignInPath -Lines @($o | ConvertTo-Json)
 }
 
 function Read-GoogleSignIn {

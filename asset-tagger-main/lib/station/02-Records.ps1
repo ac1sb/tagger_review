@@ -51,13 +51,14 @@ function Initialize-Data {
             if ($cols -notcontains $col) {
                 throw "Column '$col' not found in $script:AssetCsvPath. Columns present: $($cols -join ', ')"
             }
+            # A plain loop: the pipeline version took seconds on a big pool.
             $seen = @{}
-            $script:Pool = @(
-                $imported |
-                    ForEach-Object { "$($_.$col)".Trim() } |
-                    Where-Object { $_ -ne '' } |
-                    Where-Object { if ($seen.ContainsKey($_)) { $false } else { $seen[$_] = $true; $true } }
-            )
+            $ids = [System.Collections.Generic.List[string]]::new()
+            foreach ($row in $imported) {
+                $id = "$($row.$col)".Trim()
+                if ($id -ne '' -and -not $seen.ContainsKey($id)) { $seen[$id] = $true; $ids.Add($id) }
+            }
+            $script:Pool = $ids.ToArray()
         }
     }
 
@@ -102,6 +103,73 @@ function Initialize-Data {
         if (-not $script:AssignedById.ContainsKey($id) -and -not ($script:OldByAsset -and $script:OldByAsset.ContainsKey($id))) { [void]$script:Queue.Add($id) }
     }
     $script:NextId = if ($script:Queue.Count -gt 0) { $script:Queue[0] } else { $null }
+}
+
+# Where each pool ID sits, so "is this one of the pool's IDs, and how is it
+# spelled" is one lookup instead of a walk through every ID on each scan.
+# Rebuilt whenever $script:Pool is replaced; the IDs are matched without
+# regard to case, as -eq does.
+$script:PoolLookup = $null
+$script:PoolLookupFor = $null
+function Get-PoolLookup {
+    $p = $script:Pool
+    if ($null -eq $script:PoolLookup -or -not [object]::ReferenceEquals($script:PoolLookupFor, $p) -or $script:PoolLookupCount -ne @($p).Count) {
+        $ix = @{}
+        $i = 0
+        foreach ($x in @($p)) { $k = "$x"; if (-not $ix.ContainsKey($k)) { $ix[$k] = $i }; $i++ }
+        $script:PoolLookup = $ix
+        $script:PoolLookupFor = $p
+        $script:PoolLookupCount = @($p).Count
+    }
+    return $script:PoolLookup
+}
+function Get-PoolIndex([string]$AssetId) {
+    # The ID's place in the pool, or -1.
+    $ix = Get-PoolLookup
+    $k = "$AssetId"
+    if ($k -ne '' -and $ix.ContainsKey($k)) { return [int]$ix[$k] }
+    return -1
+}
+function Get-PoolSpelling([string]$AssetId) {
+    # The ID as the pool spells it, or '' if it is not in the pool.
+    $i = Get-PoolIndex $AssetId
+    if ($i -ge 0) { return [string]@($script:Pool)[$i] }
+    return ''
+}
+
+function Write-TextFileAtomic {
+    <#
+        Replaces a whole file (settings, the pool, the roster, carts, the
+        saved copy of Google's list) so that a crash, a full disk or a lock
+        mid-write never leaves it half-written: the text goes to Path.tmp
+        first and is swapped in. Retries for about 3 seconds if the file is
+        briefly locked (a backup copy, a sync client, Excel), like the logs.
+        UTF-8 with a BOM, as Set-Content -Encoding UTF8 wrote it.
+    #>
+    param([string]$Path, [string[]]$Lines)
+    # .NET resolves a relative path against the process's folder, not
+    # PowerShell's: resolved here the way Set-Content would.
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $tmp = "$Path.tmp"
+    $enc = New-Object System.Text.UTF8Encoding($true)
+    $last = $null
+    for ($i = 0; $i -lt 12; $i++) {
+        try {
+            [System.IO.File]::WriteAllLines($tmp, [string[]]@($Lines), $enc)
+            if (-not [System.IO.File]::Exists($Path)) { [System.IO.File]::Move($tmp, $Path); return }
+            try { [System.IO.File]::Replace($tmp, $Path, [NullString]::Value) }
+            catch [System.PlatformNotSupportedException] {
+                # Some network shares can't swap files: copy over instead.
+                [System.IO.File]::Copy($tmp, $Path, $true); [System.IO.File]::Delete($tmp)
+            }
+            return
+        } catch {
+            $last = $_
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    try { if ([System.IO.File]::Exists($tmp)) { [System.IO.File]::Delete($tmp) } } catch { }
+    throw "Could not save $([System.IO.Path]::GetFileName($Path)) - it is open or locked by another program. Close it and try again. ($($last.Exception.Message))"
 }
 
 function Add-LogLines {
@@ -150,6 +218,33 @@ function Add-AssignmentRow {
 # looked at can be marked reviewed (records-reviewed.txt beside the logs) so it
 # stops raising the startup banner; the check-up report still lists it.
 
+function Read-TextFileAuto([string]$Path) {
+    <#
+        A whole text file as a string, in whatever encoding it was saved in.
+        Exports from student and asset systems come as UTF-8 with or without
+        a BOM, as UTF-16 (Excel's "Unicode text"), or in the PC's ANSI code
+        page; Windows PowerShell reads a file without a BOM as ANSI, which
+        turned accented names in a UTF-8 file into junk. A BOM decides; else
+        bytes that are valid UTF-8 are read as UTF-8; else ANSI. Opened with
+        sharing, so it never blocks a write.
+    #>
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    try {
+        $ms = New-Object System.IO.MemoryStream
+        $fs.CopyTo($ms)
+        $b = $ms.ToArray()
+    } finally { $fs.Dispose() }
+    if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { return [System.Text.Encoding]::UTF8.GetString($b, 3, $b.Length - 3) }
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { return [System.Text.Encoding]::Unicode.GetString($b, 2, $b.Length - 2) }
+    if ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { return [System.Text.Encoding]::BigEndianUnicode.GetString($b, 2, $b.Length - 2) }
+    try { return (New-Object System.Text.UTF8Encoding($false, $true)).GetString($b) }
+    catch [System.Text.DecoderFallbackException] {
+        $ansi = try { [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage) } catch { [System.Text.Encoding]::Default }
+        return $ansi.GetString($b)
+    }
+}
+
 function Read-CsvRecords([string]$Path) {
     # Every line of a CSV as @{ Row; Fields }: Row is the line number in the
     # file (header = 1), Fields the values, or $null for a line that cannot be
@@ -157,8 +252,7 @@ function Read-CsvRecords([string]$Path) {
     # too many or too few shows up. Opened with sharing, so it never blocks a
     # write.
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return @() }
-    $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
-    try { $text = (New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)).ReadToEnd() } finally { $fs.Dispose() }
+    $text = Read-TextFileAuto $Path
     Add-Type -AssemblyName Microsoft.VisualBasic
     $p = New-Object Microsoft.VisualBasic.FileIO.TextFieldParser((New-Object System.IO.StringReader($text)))
     $p.TextFieldType = 'Delimited'; $p.SetDelimiters(','); $p.HasFieldsEnclosedInQuotes = $true; $p.TrimWhiteSpace = $false

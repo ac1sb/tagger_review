@@ -58,16 +58,49 @@ function Initialize-DymoTrust {
         might do is weakened by it.
     #>
     if ($script:DymoTrustSet) { return }
-    [System.Net.ServicePointManager]::SecurityProtocol =
-        [System.Net.SecurityProtocolType]::Tls12 -bor [System.Net.SecurityProtocolType]::Tls11
-    [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {
-        param($sender, $cert, $chain, $errors)
-        if ($errors -eq [System.Net.Security.SslPolicyErrors]::None) { return $true }
-        $u = $null
-        if ($sender -is [System.Net.HttpWebRequest])   { $u = $sender.RequestUri }
-        elseif ($sender -is [System.Net.ServicePoint]) { $u = $sender.Address }
-        return ($null -ne $u -and $u.IsLoopback)
+    # TLS 1.2 added to what the process already allows, not put in its place:
+    # left alone when .NET picks the protocol itself (SystemDefault, 0), so
+    # newer versions stay available to everything else.
+    $cur = [System.Net.ServicePointManager]::SecurityProtocol
+    $t12 = [System.Net.SecurityProtocolType]::Tls12
+    if ([int]$cur -ne 0 -and -not ($cur -band $t12)) {
+        [System.Net.ServicePointManager]::SecurityProtocol = $cur -bor $t12
     }
+    # The check is compiled, not a PowerShell scriptblock: the callback is
+    # process-wide, and a scriptblock fails ("no Runspace available") when
+    # .NET calls it on a thread with no PowerShell, such as a background
+    # runspace's or an async request's. Any check that was set before is
+    # still asked first.
+    if (-not ('AssetTagger.LoopbackTrust' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+namespace AssetTagger {
+    public static class LoopbackTrust {
+        static RemoteCertificateValidationCallback previous;
+        static bool installed;
+        public static void Install() {
+            if (installed) return;
+            previous = ServicePointManager.ServerCertificateValidationCallback;
+            ServicePointManager.ServerCertificateValidationCallback = Check;
+            installed = true;
+        }
+        public static bool Check(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors errors) {
+            if (errors == SslPolicyErrors.None) return true;
+            if (previous != null && previous(sender, cert, chain, errors)) return true;
+            Uri u = null;
+            HttpWebRequest req = sender as HttpWebRequest;
+            if (req != null) u = req.RequestUri;
+            else { ServicePoint sp = sender as ServicePoint; if (sp != null) u = sp.Address; }
+            return u != null && u.IsLoopback;
+        }
+    }
+}
+'@
+    }
+    [AssetTagger.LoopbackTrust]::Install()
     $script:DymoTrustSet = $true
 }
 

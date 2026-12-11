@@ -14,7 +14,7 @@ function Get-FunctionText([string]$Text, [string]$Name) {
     $d = 0; for ($i = $start; $i -lt $lines.Count; $i++) { $d += ([regex]::Matches($lines[$i], '\{')).Count; $d -= ([regex]::Matches($lines[$i], '\}')).Count
         if ($d -le 0 -and $i -gt $start) { return ($lines[$start..$i] -join "`n") } }
 }
-foreach ($fn in 'Get-CleanSerial', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-ReassignPlan', 'Get-ReplacementPlan') { . ([scriptblock]::Create((Get-FunctionText $src $fn))) }
+foreach ($fn in 'Get-CleanSerial', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling', 'Write-TextFileAtomic', 'Get-ReassignPlan', 'Get-ReplacementPlan') { . ([scriptblock]::Create((Get-FunctionText $src $fn))) }
 $pass = 0; $fail = 0
 function Check([string]$n, [bool]$ok, [string]$d = '') { if ($ok) { $script:pass++; Write-Host "  PASS  $n" -ForegroundColor Green } else { $script:fail++; Write-Host "  FAIL  $n  $d" -ForegroundColor Red } }
 function Get-Line([string]$text, [string]$label) { $m = [regex]::Match($text, "(?m)^$([regex]::Escape($label))\s*:\s*(.*)$"); if ($m.Success) { $m.Groups[1].Value.Trim() } else { '<missing>' } }

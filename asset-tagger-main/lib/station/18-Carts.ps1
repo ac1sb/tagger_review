@@ -73,7 +73,7 @@ function Save-Carts {
     foreach ($c in @($script:Carts.Values)) {
         $lines += ((@($c.Id, $c.School, $c.Name, $c.Ou, [string]$c.Slots) | ForEach-Object { ConvertTo-CsvField ([string]$_) }) -join ',')
     }
-    Set-Content -LiteralPath $script:CartsPath -Value $lines -Encoding UTF8
+    Write-TextFileAtomic -Path $script:CartsPath -Lines @($lines)
 }
 
 function Set-Cart {

@@ -905,7 +905,9 @@ function Get-FreeDeviceText {
 function Update-Counters {
     $total = $script:Pool.Count
     $left = $script:Queue.Count
-    $done = @($script:Pool | Where-Object { $script:AssignedById.ContainsKey($_) }).Count
+    # A loop, not a pipeline: this runs after every scan.
+    $done = 0
+    foreach ($x in $script:Pool) { if ($script:AssignedById.ContainsKey($x)) { $done++ } }
     $next = if ($script:NextId) { $script:NextId } else { '(none)' }
     # Devices from an older list: those tagged (outside the pool), and those
     # still waiting for a scan.
