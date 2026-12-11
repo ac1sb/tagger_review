@@ -1,0 +1,150 @@
+# Code review: Asset Tagging Station (`asset-tagger-main/`)
+
+Reviewed: commit `ea4c071` ("Add files via upload"), 99 files, about 33.5k lines.
+
+## How this was reviewed
+
+- **Read closely:** `Scan-And-Print.ps1`, `lib/station/01-Config`, `02-Records`, `04-Devices` (replacement labels, reassign, untag, students, schools), `05-Backup`, `06-AssetImport`, `07-Printing`, `08-WindowBase` (station lock), `14-Tagging` (the scan → print → record path), the sign-in and update parts of `17-Google`, `lib/Avery-Engine.ps1` (the sheet queue), the trust setup in `lib/Dymo-Engine.ps1`, the `.cmd` launchers, `tools/Start-Demo.ps1`, and all of `enroll-stick/`.
+- **Pattern searches only:** the rest of the UI modules (`09`–`13`, `15`, `16`, `18`–`22`), `03-OldList`, the Avery designer and the label preview. These got searches for specific risky patterns, not a line-by-line read.
+- **Tests:** the enroll-stick Python tests pass (`pytest`: 60 passed). The PowerShell suites (`tests/Run-Tests.ps1`) need Windows, WinForms and b-PAC, so they were **not run**. Every PowerShell finding below comes from reading the code.
+
+Overall the code is careful. It is defensive and well commented, and the main design is sound: an append-only log that is replayed at startup, printing before recording, a lock for a single station, a test sandbox, and PKCE + DPAPI for Google sign-in. Most findings are edge cases in error paths, where the in-memory state, the log and the physical labels can drift apart.
+
+Severity: **High** means it can put a wrong or duplicate asset ID on a device, or lose a record. **Medium** means wrong behaviour in a realistic situation. **Low** means minor issues or hardening.
+
+---
+
+## Bugs
+
+### High
+
+**1. Avery: a failed log write leaves the label in the sheet queue, so the same asset ID gets printed for two devices.**
+`lib/station/14-Tagging.ps1` (`Invoke-TagScan`, the try/catch around `Add-AssignmentRow`).
+For an Avery label profile, `Invoke-PrintLabel` doesn't print. It adds `{AssetId, Serial}` to `$script:AveryQueue`. If `Add-AssignmentRow` then fails (for example, `assignments.csv` is open in Excel), the banner says "Throw away the label, then scan again" and returns. But:
+- the queued item stays in `AveryQueue`;
+- `Queue[0]` is still the same asset ID, so the next scan queues that ID **again** with another serial.
+
+The next sheet then prints the same asset ID on two labels, and only one of them is recorded.
+*Fix:* in the catch, when the profile is Avery, remove the item just queued (`$script:AveryQueue.Remove(...)`). Better still, for Avery, write the log row first and queue the label second.
+
+**2. Avery: queued labels exist only in memory. Closing or crashing loses them, while the log says the devices are tagged.**
+`lib/Avery-Engine.ps1` (`$script:AveryQueue`), `lib/station/16-Menus.ps1:753` (`FormClosing`).
+The `Assigned` row is written when a serial is *queued*, not when the sheet prints. If the station is closed, crashes or loses power before **Print sheet**, the queue is lost. `assignments.csv` then says those asset IDs are on devices that never got a label, and nothing tells the operator. `FormClosing` doesn't warn about a non-empty queue.
+*Fix:* persist the queue (for example `data\avery-queue.csv`, rewritten on each change and reloaded at startup). At minimum, warn and cancel the close when `Get-AveryQueueCount -gt 0`. Also list queued but unprinted IDs in the record check.
+
+**3. Prefix stripping can cut the front off real serial numbers.**
+`lib/station/05-Backup.ps1`, `Get-CleanSerial`.
+Every entry in `StripPrefixes` is applied in turn, and the list includes the bare `SN` and `S/N`:
+- a serial that really starts with `SN` (for example `SNX12345`) becomes `X12345`;
+- `S/N: SN12345` loses both prefixes and becomes `12345`.
+
+The shortened value still passes `SerialPattern`, so the wrong serial is printed and recorded. Nothing looks wrong.
+*Fix:* strip at most **one** prefix, the longest that matches. Only strip a bare `SN` or `S/N` when a separator follows it (`:`, space, `#`) or when what's left still matches the pattern *and* the full value doesn't. Add a regression test for a serial beginning with `SN`.
+
+### Medium
+
+**4. Replacement labels and untag change memory before the log write succeeds, and use two separate writes.**
+- `04-Devices.ps1`, `Invoke-LabelReplacement` (action `record`): the ID is removed from `Queue` and `AssignedById` / `AssignedBySerial` are set *before* `Add-AssignmentRow`. If the write throws (file locked), the window shows the device as tagged but the log doesn't have it; after a restart the ID is back in the pool even though a label is on a device. The `Assigned` and `Reprint` rows are also two writes, not one `Add-LogLines` call, so a failure between them leaves half a record. `Invoke-Reassign` already does this properly: one write, then update memory.
+- `04-Devices.ps1`, `Invoke-Untag`: the Avery queue item is removed and the student is checked in (`Invoke-Return` writes `issues.csv`) *before* the `Void` row is written. If the `Void` write fails, the student is checked in, the label is off the sheet, and the device is still tagged.
+
+*Fix:* follow the `Invoke-TagScan` / `Invoke-Reassign` order everywhere: print, write every log row in one `Add-LogLines` call, then update memory and the UI.
+
+**5. The launchers hide the console, so a startup error leaves an invisible process waiting forever.**
+`Run.cmd`, `Run-32bit.cmd`, `Demo.cmd`.
+`powershell -WindowStyle Hidden` hides the console window that `cmd` shares. If the script exits with an error, the `echo` and `pause` that follow run in that hidden window: the user sees nothing and a `cmd.exe` stays waiting for a key that can never be pressed.
+This happens on any error before WinForms loads. One realistic example: `config.json` half-written or broken by a hand edit, because `ConvertFrom-Json` in `01-Config.ps1:78` throws with `$ErrorActionPreference = 'Stop'`.
+*Fix:* drop the `pause` in the hidden launchers and show the error from PowerShell instead (wrap `01-Config` loading in try/catch and show a `MessageBox`), or launch with `-WindowStyle Minimized`. See also #7.
+
+**6. The Excel import loses leading zeros from numeric asset IDs.**
+`06-AssetImport.ps1`, `Format-CellValue` / `Read-ExcelFile`.
+`Value2` returns numbers as `double`, which is turned into `[long]`. A sheet holding `000123` as a number formatted `000000` is imported as `123`. That doesn't match the physical tags or the asset system.
+*Fix:* read `Range.Text` (the displayed value) for numeric cells, or read `Value2` and the `NumberFormat` and pad when the format is all zeros. At least warn when imported IDs have different lengths.
+
+**7. Files that are rewritten in place aren't written atomically.**
+`Save-Config` (`01-Config.ps1:270`), `Save-Pool` (`06:126`), `Save-Roster` (`04:1623`), `Save-Carts` (`18:76`), the Google device cache (`19:419`, `21:109`).
+`Set-Content` truncates the file and then writes it. A crash, power loss or sync-client lock part-way through leaves a truncated file. For `config.json` that stops the station starting (see #5). For `asset_ids.csv` it shrinks the pool. Backups help, but only if someone notices.
+*Fix:* add a helper that writes to `<file>.tmp` and then calls `[IO.File]::Replace(tmp, file, file.bak)`, or `Move-Item -Force` when the file doesn't exist yet. Use it for every whole-file rewrite.
+
+**8. The DYMO certificate callback is a PowerShell scriptblock, installed for the whole process.**
+`lib/Dymo-Engine.ps1:63`, `Initialize-DymoTrust`.
+- .NET can call `ServerCertificateValidationCallback` on a thread with no PowerShell runspace. That gives "There is no Runspace available to run scripts in this thread", a known cause of intermittent HTTPS failures. Once DYMO has been used, every HTTPS request in the process goes through this callback, including the Google API calls.
+- It also *replaces* `SecurityProtocol` with exactly `Tls12 | Tls11`, which turns off anything else (TLS 1.3 included) for Google too.
+
+*Fix:* add a small C# callback with `Add-Type` (accept only when `RequestUri.IsLoopback`). Better, set it per request on the `HttpWebRequest` (`.ServerCertificateValidationCallback`), and leave `SecurityProtocol` alone or add to it with `-bor`, as `Enable-Tls12` already does.
+
+**9. The station lock doesn't work across PCs on a synced folder.**
+`08-WindowBase.ps1`, `Lock-Station`.
+The comment says the lock refuses a second copy "on another PC using the same folder". That holds for an SMB share, but **not** for Google Drive, OneDrive or Dropbox: sync clients don't carry over open file handles. Two PCs whose `data\` lives in a synced folder can both start, hand out the same asset IDs, and make the sync client create conflicting copies of `assignments.csv`.
+*Fix:* say in README and Help that the records must be on local disk or an SMB share, never a synced folder. Also detect it with the existing `Get-SyncClientProblem` path checks and warn at startup if `AssignPath` is inside My Drive or OneDrive.
+
+**10. Imported CSV files are probably read with the wrong encoding.**
+`06-AssetImport.ps1`, `Read-TabularFile`, and the roster import.
+The station's own files are written with a BOM, so they read back correctly. Exports from a student system or asset system are often UTF-8 with no BOM. Windows PowerShell 5.1's `Import-Csv` and `Get-Content` then likely read them in the ANSI code page, so names like *José* turn into mojibake in `students.csv`, on labels and in Google `annotatedUser` / location text. None of the 37 `Import-Csv` calls sets `-Encoding`.
+*Fix:* detect the encoding (check for a BOM, try strict UTF-8 and fall back to ANSI if it fails) and pass `-Encoding` explicitly, at least for external imports. Add a test with a UTF-8 roster that has no BOM.
+
+**11. Sync students from Google drops any student whose ID isn't all digits.**
+`17-Google.ps1` (the users sync loop): `if ($a.Id -notmatch '^\d+$' ...) { $other++; continue }`.
+`StudentIdPattern` (config) allows letters, `.`, `_` and `-`. A district with IDs like `S12345` or `jdoe25` gets an empty roster, and every student is counted as "not a student".
+*Fix:* filter with `$cfg.StudentIdPattern` (or a separate setting), not a hard-coded digits-only rule.
+
+### Low
+
+**12. An unguarded `Substring(0, 10)` can crash the Replace a label dialog.**
+`04-Devices.ps1:57`: `"$($script:AssignedAt[$known])".Substring(0, 10)` throws if the log row's timestamp is empty or short (for example a hand-edited row). Every other call site checks `.Length -ge 10` first. Do the same here.
+
+**13. Timestamps are formatted with the current culture.**
+There are 18 places that call `[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')` with no culture. In .NET custom formats, `:` is the *culture's* time separator, so on a PC whose culture uses another separator the log gets timestamps the record check (which parses with InvariantCulture) reports as "not a date".
+*Fix:* add a `Get-UtcStamp` helper that passes `[CultureInfo]::InvariantCulture` and use it everywhere.
+
+**14. Replaying a `Void` row clears the serial index by the row's serial.**
+`02-Records.ps1`, `Initialize-Data`, `'Void'` branch: `AssignedBySerial.Remove($r.Serial)`. If that serial has since been paired with another asset ID (a log edited by hand, or an `Assigned` with no `Void` before it), that other pairing's index is lost.
+*Fix:* only remove when `AssignedBySerial[$r.Serial] -eq $r.AssetID`.
+
+**15. Excel COM objects aren't fully released.**
+`Read-ExcelFile` releases `$excel` but not `$wb`, `$ws` or `$used`, so `EXCEL.EXE` can stay running in the background after an import. Release each object in reverse order, then call `[GC]::Collect(); [GC]::WaitForPendingFinalizers()`.
+
+**16. `-TestTemplate` measures against the active profile's object names, not the template being tested.**
+`Scan-And-Print.ps1` (`$b.Name -eq "$($cfg.SerialBarcodeObjectName)"`). When the tested `.lbx` uses different names, the serial barcode is sized with the asset-ID sample. Use `Find-ObjectByRole` on the tested template's own names.
+
+**17. `Invoke-TagScan` doesn't stop a scan while a hand-typed serial is being confirmed.**
+This is a UX note, not a confirmed bug: `Confirm-TypedSerial` is modal, so it's fine as written. But `$script:LastEntryTyped` is a module-level flag set in the KeyDown handler and cleared after `Invoke-Scan`. If an exception escapes `Invoke-Scan`, the flag stays `$true` and the next *scanned* serial is treated as typed. Clear it in a `finally`.
+
+### Enroll stick (`enroll-stick/`)
+
+**18. `boot.py` shows the drive whenever `enroll.txt` has any error, even with `hide_drive = yes`.**
+`hide = cfg.setting_bool('hide_drive') and not cfg.errors`. A typo anywhere in a file that also holds a password makes the drive, and the password, readable by anyone who plugs the stick in. That is deliberate ("so it can be fixed"), but it's the wrong default for the case `hide_drive` exists for. Button A held at plug-in already lets the owner fix the file.
+*Fix:* hide whenever `hide_drive` is on, whatever the errors are. Also consider forcing it on when `es.secrets_typed(cfg)` finds anything.
+
+**19. A failed step can leave modifier keys held down.**
+In `code.py`, `main()` calls `keys.kbd.release_all()` in the `except`. If that also raises (USB detached mid-run), the loop dies. Wrap it in its own `try`. `Keys.press` should also release in a `finally`.
+
+---
+
+## Improvements
+
+**Data integrity**
+- Put all log writes behind one function that takes every row a change needs and writes them in one go. Several callers still build two or three separate writes (see #4).
+- Add a startup check that `asset_ids.csv`, `assignments.csv` and `issues.csv` parse, and show a clear message pointing at the newest backup when one doesn't. Today a damaged CSV ends in a generic "Startup failed".
+- `Add-LogLines` retries `Add-Content` after *any* error. If a write fails part-way (disk full, a sync client cutting in), the retry can append the same rows twice. Before retrying, compare the file length with its length before the attempt.
+
+**Repository hygiene**
+- Add a `.gitignore` for `data/`, `backups/`, `exports/`, `reports/`, `client_secret*.json`, `google-signin.dat`, `station.lock` and `config.pre-profiles.json`. Right now nothing stops a later commit from pushing real student records or the Google client secret.
+- `config.json` in the repo is one site's live config: a named printer `Brother PT-E550W AHS`, `SerialMustContain: "CND"`, `DryRun: false` and a Drive backup path. On a fresh install, every serial without "CND" is refused, and printing is live on the first scan. Commit a `config.example.json` with safe defaults (`DryRun: true`, an empty qualifier), and have the station create `config.json` from it.
+- `schools.csv` holds the district's real OU paths. That's probably fine for an internal repo, but it's worth a conscious decision before the repo is ever shared.
+
+**Testing and CI**
+- The PowerShell suites can only run on Windows. A GitHub Actions `windows-latest` job could run `tests\Run-Tests.ps1` (the UI suites already run headless through `-UiTest`). Stub b-PAC, which DryRun already avoids, and add `pytest enroll-stick/tests` to the same workflow.
+- Add regression tests for #1 (Avery plus a locked log), #3 (an `SN…` serial), #6 (zero-padded Excel IDs) and #10 (UTF-8 roster with no BOM).
+- Add PSScriptAnalyzer (`Invoke-ScriptAnalyzer -Recurse`) to CI. It would also flag the 58 empty `catch { }` blocks. Most look intentional, but those in write paths should at least log.
+
+**Structure and maintainability**
+- `$cfg` mirrors the active profile and is kept in step by `Sync-ProfileToConfig` / `Sync-ConfigToProfile`. That works, but any new per-profile field has to be added in four places (`$defaults`, `PerProfileKeys`, both Sync functions). Reading `$script:ActiveProfile` directly in the printing code would remove the mirror.
+- The station parts are dot-sourced into one shared scope, and they share hundreds of `$script:` variables (and UI controls such as `$txtScan` and `$form`) by name. A short table at the top of `Scan-And-Print.ps1` of which module owns which state would help.
+- `Get-CleanSerial` and `New-SequenceIds` live in `05-Backup.ps1`. Move them to `02-Records.ps1`, or a new serial-handling part, where someone would look for them.
+- `README.md` is 2,263 lines and `Help.html` 1,394. Splitting the README into "setup", "operating" and "IT / data files", and linking `Help.html` for operators, would make both easier to keep correct.
+
+**Security**
+- The Google pieces are well done: PKCE, a `state` check, a loopback-only listener, a DPAPI-protected refresh token kept out of backups, and revocation on sign-out. Two small additions:
+  - check the `aud` / `iss` fields in `Get-JwtEmail` even though the email is only displayed;
+  - in `Wait-GoogleRedirect`, check the request path, not just the presence of `code` / `error`, so a stray local request can't end the wait.
+- `Start-Demo.ps1` copies the station config but doesn't set `UpdateGoogleOnHandOut = $false` or clear `DistributionOus`. The demo can't reach Google today only because the sign-in file sits next to the (temporary) data. Turn them off explicitly, as `-UiTest` already does.
