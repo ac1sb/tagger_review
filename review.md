@@ -6,6 +6,7 @@ Reviewed: commit `ea4c071` ("Add files via upload"), 99 files, about 33.5k lines
 
 - **Read closely:** `Scan-And-Print.ps1`, `lib/station/01-Config`, `02-Records`, `04-Devices` (replacement labels, reassign, untag, students, schools), `05-Backup`, `06-AssetImport`, `07-Printing`, `08-WindowBase` (station lock), `14-Tagging` (the scan → print → record path), the sign-in and update parts of `17-Google`, `lib/Avery-Engine.ps1` (the sheet queue), the trust setup in `lib/Dymo-Engine.ps1`, the `.cmd` launchers, `tools/Start-Demo.ps1`, and all of `enroll-stick/`.
 - **Pattern searches only:** the rest of the UI modules (`09`–`13`, `15`, `16`, `18`–`22`), `03-OldList`, the Avery designer and the label preview. These got searches for specific risky patterns, not a line-by-line read.
+- **Documentation:** the station's `README.md` (all 2,263 lines) and the first part of the enroll-stick README. Findings were checked against what the README says the app should do. Where the README already documents a behaviour as intended, the finding was downgraded or reworded. Where the README makes a promise the code doesn't keep, that is noted. `Help.html` was not read.
 - **Tests:** the enroll-stick Python tests pass (`pytest`: 60 passed). The PowerShell suites (`tests/Run-Tests.ps1`) need Windows, WinForms and b-PAC, so they were **not run**. Every PowerShell finding below comes from reading the code.
 
 Overall the code is careful. It is defensive and well commented, and the main design is sound: an append-only log that is replayed at startup, printing before recording, a lock for a single station, a test sandbox, and PKCE + DPAPI for Google sign-in. Most findings are edge cases in error paths, where the in-memory state, the log and the physical labels can drift apart.
@@ -30,6 +31,7 @@ The next sheet then prints the same asset ID on two labels, and only one of them
 **2. Avery: queued labels exist only in memory. Closing or crashing loses them, while the log says the devices are tagged.**
 `lib/Avery-Engine.ps1` (`$script:AveryQueue`), `lib/station/16-Menus.ps1:753` (`FormClosing`).
 The `Assigned` row is written when a serial is *queued*, not when the sheet prints. If the station is closed, crashes or loses power before **Print sheet**, the queue is lost. `assignments.csv` then says those asset IDs are on devices that never got a label, and nothing tells the operator. `FormClosing` doesn't warn about a non-empty queue.
+The README says sheet labels are batched and that labels must then be matched to devices ("Sheet labels are batched"). It doesn't say queued labels are lost on close. Its data section also promises "Pull the power mid-run and you lose nothing but the label in the cutter", which isn't true for an Avery batch.
 *Fix:* persist the queue (for example `data\avery-queue.csv`, rewritten on each change and reloaded at startup). At minimum, warn and cancel the close when `Get-AveryQueueCount -gt 0`. Also list queued but unprinted IDs in the record check.
 
 **3. Prefix stripping can cut the front off real serial numbers.**
@@ -47,6 +49,7 @@ The shortened value still passes `SerialPattern`, so the wrong serial is printed
 - `04-Devices.ps1`, `Invoke-LabelReplacement` (action `record`): the ID is removed from `Queue` and `AssignedById` / `AssignedBySerial` are set *before* `Add-AssignmentRow`. If the write throws (file locked), the window shows the device as tagged but the log doesn't have it; after a restart the ID is back in the pool even though a label is on a device. The `Assigned` and `Reprint` rows are also two writes, not one `Add-LogLines` call, so a failure between them leaves half a record. `Invoke-Reassign` already does this properly: one write, then update memory.
 - `04-Devices.ps1`, `Invoke-Untag`: the Avery queue item is removed and the student is checked in (`Invoke-Return` writes `issues.csv`) *before* the `Void` row is written. If the `Void` write fails, the student is checked in, the label is off the sheet, and the device is still tagged.
 
+The README section "Errors and locked files" promises "Each action is saved before the station changes its own state". Tagging and reassign keep that promise; these two paths don't.
 *Fix:* follow the `Invoke-TagScan` / `Invoke-Reassign` order everywhere: print, write every log row in one `Add-LogLines` call, then update memory and the UI.
 
 **5. The launchers hide the console, so a startup error leaves an invisible process waiting forever.**
@@ -57,7 +60,7 @@ This happens on any error before WinForms loads. One realistic example: `config.
 
 **6. The Excel import loses leading zeros from numeric asset IDs.**
 `06-AssetImport.ps1`, `Format-CellValue` / `Read-ExcelFile`.
-`Value2` returns numbers as `double`, which is turned into `[long]`. A sheet holding `000123` as a number formatted `000000` is imported as `123`. That doesn't match the physical tags or the asset system.
+`Value2` returns numbers as `double`, which is turned into `[long]`. A sheet holding `000123` as a number formatted `000000` is imported as `123`. That doesn't match the physical tags or the asset system. The README's troubleshooting section says turning numeric cells into plain integers is deliberate (so IDs don't import as `1.00101E+05`). That reasoning holds, but it doesn't consider zero-padded IDs, and the README's own example run (`SVSU-00098`) shows padding is in use at this site.
 *Fix:* read `Range.Text` (the displayed value) for numeric cells, or read `Value2` and the `NumberFormat` and pad when the format is all zeros. At least warn when imported IDs have different lengths.
 
 **7. Files that are rewritten in place aren't written atomically.**
@@ -72,22 +75,23 @@ This happens on any error before WinForms loads. One realistic example: `config.
 
 *Fix:* add a small C# callback with `Add-Type` (accept only when `RequestUri.IsLoopback`). Better, set it per request on the `HttpWebRequest` (`.ServerCertificateValidationCallback`), and leave `SecurityProtocol` alone or add to it with `-bor`, as `Enable-Tls12` already does.
 
-**9. The station lock doesn't work across PCs on a synced folder.**
-`08-WindowBase.ps1`, `Lock-Station`.
-The comment says the lock refuses a second copy "on another PC using the same folder". That holds for an SMB share, but **not** for Google Drive, OneDrive or Dropbox: sync clients don't carry over open file handles. Two PCs whose `data\` lives in a synced folder can both start, hand out the same asset IDs, and make the sync client create conflicting copies of `assignments.csv`.
-*Fix:* say in README and Help that the records must be on local disk or an SMB share, never a synced folder. Also detect it with the existing `Get-SyncClientProblem` path checks and warn at startup if `AssignPath` is inside My Drive or OneDrive.
-
-**10. Imported CSV files are probably read with the wrong encoding.**
+**9. Imported CSV files are probably read with the wrong encoding.**
 `06-AssetImport.ps1`, `Read-TabularFile`, and the roster import.
 The station's own files are written with a BOM, so they read back correctly. Exports from a student system or asset system are often UTF-8 with no BOM. Windows PowerShell 5.1's `Import-Csv` and `Get-Content` then likely read them in the ANSI code page, so names like *José* turn into mojibake in `students.csv`, on labels and in Google `annotatedUser` / location text. None of the 37 `Import-Csv` calls sets `-Encoding`.
 *Fix:* detect the encoding (check for a BOM, try strict UTF-8 and fall back to ANSI if it fails) and pass `-Encoding` explicitly, at least for external imports. Add a test with a UTF-8 roster that has no BOM.
 
-**11. Sync students from Google drops any student whose ID isn't all digits.**
-`17-Google.ps1` (the users sync loop): `if ($a.Id -notmatch '^\d+$' ...) { $other++; continue }`.
-`StudentIdPattern` (config) allows letters, `.`, `_` and `-`. A district with IDs like `S12345` or `jdoe25` gets an empty roster, and every student is counted as "not a student".
-*Fix:* filter with `$cfg.StudentIdPattern` (or a separate setting), not a hard-coded digits-only rule.
-
 ### Low
+
+**10. The station lock doesn't work across PCs on a synced folder.**
+`08-WindowBase.ps1`, `Lock-Station`; README "Safeguards".
+The README and the code comment both say a second copy "on another PC pointed at the same folder" is refused. That holds for an SMB share, but **not** for Google Drive, OneDrive or Dropbox: sync clients don't carry over open file handles. Two PCs whose `data\` lives in a synced folder can both start, hand out the same asset IDs, and make the sync client create conflicting copies of `assignments.csv`.
+This is Low, not Medium, because the README's setup keeps `data\` on local disk and only the *backups* go to Drive. It only bites if someone puts the whole station folder in Drive to share it between PCs, which the "another PC" wording invites.
+*Fix:* say in the README and Help that the records must be on local disk or an SMB share, never a synced folder. Also warn at startup if `AssignPath` is inside My Drive or OneDrive; the path checks in `Get-SyncClientProblem` already do this matching.
+
+**11. Sync students from Google only accepts all-digit student IDs.**
+`17-Google.ps1` (the users sync loop): `if ($a.Id -notmatch '^\d+$' ...) { $other++; continue }`.
+The README documents this as the rule ("a user is a student when the email is `<digits>@<student domain>`"), so it is intended, not a bug. It is still inconsistent with `StudentIdPattern`, which the roster import uses and which allows letters, `.`, `_` and `-`. A district with IDs like `S12345` would get an empty roster from Google, with every student counted as "not a student", while a file import of the same roster works.
+*Fix:* filter with `$cfg.StudentIdPattern` (or a separate setting), or at least say in the sync's confirmation message why accounts were left out.
 
 **12. An unguarded `Substring(0, 10)` can crash the Replace a label dialog.**
 `04-Devices.ps1:57`: `"$($script:AssignedAt[$known])".Substring(0, 10)` throws if the log row's timestamp is empty or short (for example a hand-edited row). Every other call site checks `.Length -ge 10` first. Do the same here.
@@ -120,6 +124,18 @@ In `code.py`, `main()` calls `keys.kbd.release_all()` in the `except`. If that a
 
 ---
 
+## Where the README and the code disagree
+
+Found while reading the README against the code. None of these is a bug in the code by itself, but each one will mislead whoever reads the README next.
+
+- **Is the roster backed up?** The Students "Privacy" paragraph says "The roster itself is deliberately not backed up". The Backups section says it is ("The roster is in the backups because..."), and the code (`Get-BackupFiles`) does back up `students.csv`. The Privacy paragraph is the out-of-date one. That matters, because it's the paragraph someone checking where student names end up would read.
+- **What the backups hold.** The Backups section's list leaves out `carts.csv`, `cart-log.csv`, `google-pending.csv` and `google-exceptions.csv`, which `Get-BackupFiles` copies too.
+- **Where the asset ID pool is saved.** "Loading your asset IDs" says the list "is written to `asset_ids.csv` in this folder". It's in `data\` (`AssetIdCsv` is `data\asset_ids.csv`), as the Folder layout section says.
+- **Promises the code doesn't keep in every path.** "Each action is saved before the station changes its own state" (see #4) and "Pull the power mid-run and you lose nothing but the label in the cutter" (see #2, Avery).
+- **The station lock across PCs** (see #10): the README promises more than a lock file can do on a synced folder.
+- **Troubleshooting "The template has no object named 'AssetID'"** says to run `List-TemplateObjects.ps1` and edit `config.json`. The rest of the README (and the app) now does this through **Labels... > Edit design...**, which reads the names and writes the config. Point the troubleshooting entry there.
+- **The README is also a developer guide.** Much of it (function names, `$script:` variables, file-by-file internals) is written for whoever maintains the code, mixed in with operator instructions. That's useful, but it makes the operator parts hard to find. Splitting it into an operator guide and a developer guide would help (see Improvements).
+
 ## Improvements
 
 **Data integrity**
@@ -128,9 +144,9 @@ In `code.py`, `main()` calls `keys.kbd.release_all()` in the `except`. If that a
 - `Add-LogLines` retries `Add-Content` after *any* error. If a write fails part-way (disk full, a sync client cutting in), the retry can append the same rows twice. Before retrying, compare the file length with its length before the attempt.
 
 **Repository hygiene**
-- Add a `.gitignore` for `data/`, `backups/`, `exports/`, `reports/`, `client_secret*.json`, `google-signin.dat`, `station.lock` and `config.pre-profiles.json`. Right now nothing stops a later commit from pushing real student records or the Google client secret.
-- `config.json` in the repo is one site's live config: a named printer `Brother PT-E550W AHS`, `SerialMustContain: "CND"`, `DryRun: false` and a Drive backup path. On a fresh install, every serial without "CND" is refused, and printing is live on the first scan. Commit a `config.example.json` with safe defaults (`DryRun: true`, an empty qualifier), and have the station create `config.json` from it.
-- `schools.csv` holds the district's real OU paths. That's probably fine for an internal repo, but it's worth a conscious decision before the repo is ever shared.
+- **The README says there is a `.gitignore`, but this upload has none.** The README's Demo section says "`.gitignore` ignores every `data\` folder except `demo\data\`". It, and the `archive\` folder the README lists, are missing here, probably because a GitHub web upload leaves out dotfiles. Restore it, and make sure it also covers `backups/`, `exports/`, `reports/`, `.preview-cache/`, `client_secret*.json`, `google-signin.dat`, `station.lock`, `errors.log` and `config.pre-profiles.json`. Until then, nothing stops a later upload of the station folder from pushing real student records or the Google client secret.
+- `config.json` in the repo is this station's live config (printer `Brother PT-E550W AHS`, `SerialMustContain: "CND"`, `DryRun: false`, a Drive backup path). The README treats it as the station's own file, so committing it is a reasonable choice for a single-site repo. Note, though, that the README says "`DryRun` defaults to `true`": that's true of the code's defaults, not of the committed file, so anyone setting up a second station from this repo starts out live, with "CND" as the required serial characters. A `config.example.json` with the README's defaults would make a second station safe to set up.
+- `schools.csv` holds the district's real OU paths. The README says that's deliberate ("The shipped file has every school with student OUs"), so it's fine for an internal repo; just keep it in mind if the repo is ever shared outside the district.
 
 **Testing and CI**
 - The PowerShell suites can only run on Windows. A GitHub Actions `windows-latest` job could run `tests\Run-Tests.ps1` (the UI suites already run headless through `-UiTest`). Stub b-PAC, which DryRun already avoids, and add `pytest enroll-stick/tests` to the same workflow.
