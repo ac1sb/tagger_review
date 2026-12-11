@@ -135,6 +135,10 @@ $script:GoogleDevicesPath = Join-Path (Split-Path -Parent $script:AssignPath) 'g
 # Google, or Google and the station disagree). See 21-Workspace.ps1.
 $script:GooglePendingPath = Join-Path (Split-Path -Parent $script:AssignPath) 'google-pending.csv'
 $script:GoogleExceptionsPath = Join-Path (Split-Path -Parent $script:AssignPath) 'google-exceptions.csv'
+# Avery labels queued for the next sheet and not printed yet (see Save-AveryQueue
+# in lib\Avery-Engine.ps1). Each one already has its Assigned row, so the queue
+# is kept on disk rather than only in memory.
+$script:AveryQueuePath = Join-Path (Split-Path -Parent $script:AssignPath) 'avery-queue.csv'
 
 # -UiTest simulates real scans and saves config. Pointed at the station's own
 # files it consumes real asset IDs (six were lost that way before this guard)
@@ -155,6 +159,7 @@ if ($UiTest) {
     $script:GoogleDevicesPath = Join-Path $sandbox 'google-devices.csv'
     $script:GooglePendingPath = Join-Path $sandbox 'google-pending.csv'
     $script:GoogleExceptionsPath = Join-Path $sandbox 'google-exceptions.csv'
+    $script:AveryQueuePath = Join-Path $sandbox 'avery-queue.csv'
     $script:AssetCsvPath = Join-Path $sandbox ([System.IO.Path]::GetFileName($script:AssetCsvPath))
     $script:AssignPath   = Join-Path $sandbox ([System.IO.Path]::GetFileName($script:AssignPath))
     $script:StudentsPath = Join-Path $sandbox ([System.IO.Path]::GetFileName($script:StudentsPath))

@@ -494,6 +494,20 @@ function Initialize-Ui {
         # Tag devices: a plain Ready. Any other mode shows its own banner.
         if ($script:ScanMode -eq 'Tag') { Set-Status 'Ready' "Labels print to $where." 'idle' } else { Set-ScanMode $script:ScanMode }
     }
+    # Avery labels carried over from the last session: say so, since they are
+    # recorded as tagged but are not on paper yet.
+    $aq = $script:AveryQueueRestored
+    if ($aq -and ($aq.Loaded -gt 0 -or @($aq.Dropped).Count -gt 0)) {
+        $sub = ''
+        if ($aq.Loaded -gt 0) {
+            $sub = "$($aq.Loaded) label(s) from the last session are still waiting for an Avery sheet. They are recorded as tagged but not printed yet."
+            $sub += if (Test-ActiveIsAvery) { ' Click Print sheet to print them.' } else { ' Switch to the Avery label and click Print sheet to print them.' }
+        }
+        if (@($aq.Dropped).Count -gt 0) {
+            $sub += " $(@($aq.Dropped).Count) waiting label(s) were dropped because their pairing is no longer recorded: $((@($aq.Dropped) | Select-Object -First 5) -join ', ')."
+        }
+        Set-Status 'LABELS WAITING' $sub.Trim() 'warn'
+    }
     # A copy at every start, so even a station that is only ever switched on
     # and off again gets backed up.
     Invoke-BackupNow

@@ -24,6 +24,7 @@ Severity: **High** means it can put a wrong or duplicate asset ID on a device, o
 For an Avery label profile, `Invoke-PrintLabel` doesn't print. It adds `{AssetId, Serial}` to `$script:AveryQueue`. If `Add-AssignmentRow` then fails (for example, `assignments.csv` is open in Excel), the banner says "Throw away the label, then scan again" and returns. But:
 - the queued item stays in `AveryQueue`;
 - `Queue[0]` is still the same asset ID, so the next scan queues that ID **again** with another serial.
+**Status: fixed.** On a failed save the queued label is now taken off the sheet (`14-Tagging.ps1`). Void last, which had the same problem (it put the ID back at the front of the pool and left its label queued), now does the same. Covered by `tests/regression/AveryQueueTest.ps1`.
 
 The next sheet then prints the same asset ID on two labels, and only one of them is recorded.
 *Fix:* in the catch, when the profile is Avery, remove the item just queued (`$script:AveryQueue.Remove(...)`). Better still, for Avery, write the log row first and queue the label second.
@@ -33,12 +34,14 @@ The next sheet then prints the same asset ID on two labels, and only one of them
 The `Assigned` row is written when a serial is *queued*, not when the sheet prints. If the station is closed, crashes or loses power before **Print sheet**, the queue is lost. `assignments.csv` then says those asset IDs are on devices that never got a label, and nothing tells the operator. `FormClosing` doesn't warn about a non-empty queue.
 The README says sheet labels are batched and that labels must then be matched to devices ("Sheet labels are batched"). It doesn't say queued labels are lost on close. Its data section also promises "Pull the power mid-run and you lose nothing but the label in the cutter", which isn't true for an Avery batch.
 *Fix:* persist the queue (for example `data\avery-queue.csv`, rewritten on each change and reloaded at startup). At minimum, warn and cancel the close when `Get-AveryQueueCount -gt 0`. Also list queued but unprinted IDs in the record check.
+**Status: fixed.** The queue is saved to `data\avery-queue.csv` after every change (temporary file, then swapped in), loaded at start-up with a **LABELS WAITING** banner, and backed up. A saved label whose pairing is no longer recorded is dropped at load. Covered by `tests/regression/AveryQueueTest.ps1`.
 
 **3. Prefix stripping can cut the front off real serial numbers.**
 `lib/station/05-Backup.ps1`, `Get-CleanSerial`.
 Every entry in `StripPrefixes` is applied in turn, and the list includes the bare `SN` and `S/N`:
 - a serial that really starts with `SN` (for example `SNX12345`) becomes `X12345`;
 - `S/N: SN12345` loses both prefixes and becomes `12345`.
+**Status: fixed.** At most one prefix (the longest) comes off; a prefix run straight into the serial only comes off when the full value fails `SerialPattern` and the rest matches it. README updated. Covered by `tests/regression/SerialPrefixTest.ps1`.
 
 The shortened value still passes `SerialPattern`, so the wrong serial is printed and recorded. Nothing looks wrong.
 *Fix:* strip at most **one** prefix, the longest that matches. Only strip a bare `SN` or `S/N` when a separator follows it (`:`, space, `#`) or when what's left still matches the pattern *and* the full value doesn't. Add a regression test for a serial beginning with `SN`.
@@ -48,6 +51,7 @@ The shortened value still passes `SerialPattern`, so the wrong serial is printed
 **4. Replacement labels and untag change memory before the log write succeeds, and use two separate writes.**
 - `04-Devices.ps1`, `Invoke-LabelReplacement` (action `record`): the ID is removed from `Queue` and `AssignedById` / `AssignedBySerial` are set *before* `Add-AssignmentRow`. If the write throws (file locked), the window shows the device as tagged but the log doesn't have it; after a restart the ID is back in the pool even though a label is on a device. The `Assigned` and `Reprint` rows are also two writes, not one `Add-LogLines` call, so a failure between them leaves half a record. `Invoke-Reassign` already does this properly: one write, then update memory.
 - `04-Devices.ps1`, `Invoke-Untag`: the Avery queue item is removed and the student is checked in (`Invoke-Return` writes `issues.csv`) *before* the `Void` row is written. If the `Void` write fails, the student is checked in, the label is off the sheet, and the device is still tagged.
+**Status: partly fixed.** `Invoke-LabelReplacement` now writes both rows in one call before changing state. `Invoke-Untag` now takes the Avery label off only after the `Void` is saved, but it still checks the student in (`issues.csv`) before writing the `Void`.
 
 The README section "Errors and locked files" promises "Each action is saved before the station changes its own state". Tagging and reassign keep that promise; these two paths don't.
 *Fix:* follow the `Invoke-TagScan` / `Invoke-Reassign` order everywhere: print, write every log row in one `Add-LogLines` call, then update memory and the UI.

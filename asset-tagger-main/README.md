@@ -607,6 +607,18 @@ Anything that doesn't fit on a sheet stays queued for the next one. If you
 print a sheet less than half full, it asks first — a laser sheet can't be
 safely fed through twice, so the unused labels are spent.
 
+**The queue is kept on disk** (`data\avery-queue.csv`), rewritten after every
+change, because each queued label already has its `Assigned` row: losing the
+queue would leave devices recorded as tagged with no label. Closing the
+station, a crash or a power cut keeps the batch; at the next start a
+**LABELS WAITING** banner says how many are still to print. A saved label
+whose pairing is no longer in `assignments.csv` is dropped at start-up rather
+than printed. If the `Assigned` row can't be saved (the log is open in
+Excel), the label just queued is taken off the sheet again and the banner says
+**NOT SAVED**: scan the box again. Void last, Untag and a failed Reprint a
+label take their label off the sheet the same way. The file is backed up with
+the others.
+
 ### Starting part-way down a sheet
 
 The button to the left of **Print sheet** shows where the next sheet starts.
@@ -1931,6 +1943,7 @@ asset-tagger\
               client_secret_*.json (Google), google-signin.dat (encrypted), google-changes.csv,
               carts.csv, cart-log.csv, google-devices.csv (Manage),
               google-pending.csv, google-exceptions.csv (Workspace devices),
+              avery-queue.csv (Avery labels waiting for a sheet),
               records-reviewed.txt, errors.log, station.lock,
               backups\, reports\, exports\
   lib\        Avery-Engine.ps1, Dymo-Engine.ps1, Avery-Designer.ps1,
@@ -2096,8 +2109,8 @@ see [Backups](#backups).
 The station copies every record it keeps into a timestamped folder
 (`yyyyMMdd-HHmmss`): `assignments.csv`, `issues.csv`, `asset_ids.csv`,
 `students.csv` (the roster), `old-list.csv`, `device-status.csv`,
-`imports.csv`, `import-followups.csv`, `device-places.csv`, `device-staging.csv`, `schools.csv`, `google-changes.csv` and
-`config.json`.
+`imports.csv`, `import-followups.csv`, `device-places.csv`, `device-staging.csv`, `schools.csv`, `google-changes.csv`,
+`avery-queue.csv` and `config.json`.
 
 - **when it starts**, **every `BackupEveryMinutes`** (default 10) while it is
   open, and **when it closes**;
@@ -2256,6 +2269,16 @@ Re-run the scanner's configuration barcodes.
 **Every scan is rejected**
 `SerialPattern` is too tight. Run `Self-Test.cmd` to see how a sample scan is
 parsed after prefix stripping.
+
+**How prefixes are stripped (`StripPrefixes`)**
+At most one prefix comes off a scan, the longest that matches. It comes off
+when something separates it from the serial: its own last character
+(`S/N:`, `SN:`), or a space, colon, `#` or `.` after it (`SN 5CG1234ABC`). A
+prefix run straight into the serial (`SN5CG1234ABC`) only comes off when the
+whole value fails `SerialPattern` and what is left matches it, since
+`SNX12345` may be a real serial that starts with SN. With the loose default
+pattern such a value is kept as it is; set a tighter `SerialPattern` if your
+scanner sends the prefix with no separator.
 
 **Excel IDs import as `1.00101E+05`**
 They shouldn't — numeric cells are converted to plain integers on import. If you

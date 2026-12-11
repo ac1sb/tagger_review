@@ -337,16 +337,100 @@ function Invoke-DrawAveryLabel {
 
 $script:AveryQueue = New-Object System.Collections.ArrayList
 
+# The queue is saved to a file after every change, so labels waiting for a
+# sheet survive closing the station, a crash or a power cut. Each queued label
+# already has its Assigned row in assignments.csv, so losing the queue would
+# leave devices recorded as tagged with no label ever printed. The station sets
+# $script:AveryQueuePath (data\avery-queue.csv); without it (the engine used on
+# its own) nothing is saved. $script:AveryQueueSuspend stops saving while the
+# queue is borrowed for a sample preview.
+$script:AveryQueueHeader = 'AssetID,Serial,QueuedUtc'
+
+function Save-AveryQueue {
+    if ($script:AveryQueueSuspend) { return }
+    $path = [string]$script:AveryQueuePath
+    if (-not $path) { return }
+    $q = { param($v) '"' + ("$v" -replace '"', '""') + '"' }
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add($script:AveryQueueHeader)
+    foreach ($it in @($script:AveryQueue)) {
+        $at = if ($it.Queued -is [DateTime]) { $it.Queued.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture) } else { '' }
+        [void]$lines.Add(((& $q $it.AssetId), (& $q $it.Serial), (& $q $at)) -join ',')
+    }
+    # Written to a temporary file and swapped in, so a crash mid-write never
+    # leaves a half-written queue. Retries for about 3 seconds if the file is
+    # briefly locked (a backup copy, a sync client), like the logs.
+    $tmp = "$path.tmp"
+    $enc = New-Object System.Text.UTF8Encoding($true)
+    $last = $null
+    for ($i = 0; $i -lt 12; $i++) {
+        try {
+            [System.IO.File]::WriteAllLines($tmp, [string[]]@($lines), $enc)
+            if ([System.IO.File]::Exists($path)) { [System.IO.File]::Replace($tmp, $path, [NullString]::Value) }
+            else { [System.IO.File]::Move($tmp, $path) }
+            return
+        } catch {
+            $last = $_
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    throw "Could not save the Avery sheet queue to $([System.IO.Path]::GetFileName($path)) - it is open or locked by another program. ($($last.Exception.Message))"
+}
+
+function Import-AveryQueue {
+    <#
+        Loads the saved queue at start-up. -IsCurrent: a scriptblock given
+        (AssetId, Serial) that says whether that pairing is still recorded;
+        a saved label whose pairing is not (its Assigned row was never
+        written, or it was voided) is dropped rather than printed. Returns
+        @{ Loaded; Dropped } (Dropped: 'asset ID / serial' texts).
+    #>
+    param([scriptblock]$IsCurrent = $null)
+    $script:AveryQueue.Clear()
+    $dropped = New-Object System.Collections.ArrayList
+    $path = [string]$script:AveryQueuePath
+    if (-not $path -or -not (Test-Path -LiteralPath $path)) { return @{ Loaded = 0; Dropped = @() } }
+    $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
+    foreach ($r in @(Import-Csv -LiteralPath $path -Encoding UTF8)) {
+        $a = "$($r.AssetID)".Trim(); $s = "$($r.Serial)".Trim()
+        if (-not $a) { continue }
+        if ($IsCurrent -and -not (& $IsCurrent $a $s)) { [void]$dropped.Add("$a / $s"); continue }
+        $d = [DateTime]::MinValue
+        $when = if ([DateTime]::TryParse("$($r.QueuedUtc)", [System.Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$d)) { $d.ToLocalTime() } else { [DateTime]::Now }
+        [void]$script:AveryQueue.Add([pscustomobject]@{ AssetId = $a; Serial = $s; Queued = $when })
+    }
+    # Dropped labels must not come back next time.
+    if ($dropped.Count) { Save-AveryQueue }
+    return @{ Loaded = $script:AveryQueue.Count; Dropped = @($dropped) }
+}
+
 function Add-AveryQueueItem {
     param([string]$AssetId, [string]$Serial)
-    [void]$script:AveryQueue.Add([pscustomobject]@{
+    $item = [pscustomobject]@{
         AssetId = $AssetId
         Serial  = $Serial
         Queued  = [DateTime]::Now
-    })
+    }
+    [void]$script:AveryQueue.Add($item)
+    # A label that could not be saved is not queued: the caller treats it as
+    # a failed print, so nothing is recorded and no ID is used.
+    try { Save-AveryQueue } catch { $script:AveryQueue.Remove($item); throw }
 }
 
-function Clear-AveryQueue { $script:AveryQueue.Clear() }
+function Remove-AveryQueueItem {
+    # Takes one waiting label off the queue (by the object, or by asset ID and
+    # serial) and saves. Returns $true if one was removed.
+    param($Item = $null, [string]$AssetId = '', [string]$Serial = '')
+    if (-not $Item) {
+        $Item = @($script:AveryQueue) | Where-Object { $_.AssetId -eq $AssetId -and (-not $Serial -or $_.Serial -eq $Serial) } | Select-Object -Last 1
+    }
+    if (-not $Item -or -not $script:AveryQueue.Contains($Item)) { return $false }
+    $script:AveryQueue.Remove($Item)
+    Save-AveryQueue
+    return $true
+}
+
+function Clear-AveryQueue { $script:AveryQueue.Clear(); Save-AveryQueue }
 
 function Get-AveryQueueCount { return $script:AveryQueue.Count }
 
@@ -504,6 +588,9 @@ function Export-AverySampleSheet {
     # Renders a preview using sample pairings without disturbing a real queue.
     param($Profile, [string]$Path, [int]$Count = 6, [int]$Dpi = 150)
     $saved = @($script:AveryQueue)
+    # The samples must never reach the saved queue file.
+    $wasSuspended = $script:AveryQueueSuspend
+    $script:AveryQueueSuspend = $true
     try {
         $script:AveryQueue.Clear()
         for ($i = 1; $i -le $Count; $i++) {
@@ -513,6 +600,7 @@ function Export-AverySampleSheet {
     } finally {
         $script:AveryQueue.Clear()
         foreach ($it in $saved) { [void]$script:AveryQueue.Add($it) }
+        $script:AveryQueueSuspend = $wasSuspended
     }
 }
 
@@ -1044,6 +1132,11 @@ function Invoke-PrintAverySheet {
     # Consume only what was actually placed on the sheet.
     if (-not $WhatIf) {
         for ($i = 0; $i -lt $plan.WillPrint; $i++) { $script:AveryQueue.RemoveAt(0) }
+        # The sheet has printed: a failure to save must not report it as
+        # failed, only warn that a restart would bring those labels back.
+        try { Save-AveryQueue } catch {
+            $warnings = @($warnings) + "The sheet printed, but the saved queue could not be updated ($($_.Exception.Message)). Before restarting the station, check that these labels are not printed again."
+        }
     }
 
     return [pscustomobject]@{

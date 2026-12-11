@@ -47,7 +47,7 @@ function Get-BackupFiles {
     # waiting. The copies stay on this PC and in the station's own backup folder.
     return @(@($script:AssignPath, $script:IssuePath, $script:AssetCsvPath, $script:StudentsPath,
                $script:OldListPath, $script:ConditionPath, $script:ImportLogPath, $script:ImportFollowUpPath,
-               $script:PlacesPath, $script:StagingPath, $script:SchoolsPath, $script:GoogleChangesPath, $script:GooglePendingPath, $script:GoogleExceptionsPath, $script:CartsPath, $script:CartLogPath, $ConfigPath) | Where-Object { $_ })
+               $script:PlacesPath, $script:StagingPath, $script:SchoolsPath, $script:GoogleChangesPath, $script:GooglePendingPath, $script:GoogleExceptionsPath, $script:CartsPath, $script:CartLogPath, $script:AveryQueuePath, $ConfigPath) | Where-Object { $_ })
 }
 
 function Get-ExpiredBackups {
@@ -421,11 +421,28 @@ function New-SequenceIds {
 
 function Get-CleanSerial([string]$Raw) {
     $s = "$Raw".Trim()
-    foreach ($p in @($cfg.StripPrefixes)) {
-        if ([string]::IsNullOrEmpty($p)) { continue }
-        if ($s.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $s = $s.Substring($p.Length).Trim()
+    # At most ONE prefix comes off, the longest that matches. Each used to be
+    # applied in turn, so 'S/N: SN12345' lost both 'S/N:' and 'SN'.
+    #
+    # A prefix only comes off when something separates it from the serial -
+    # its own last character ('S/N:', 'SN:'), or a space, colon, '#' or '.'
+    # after it ('SN 5CG1234ABC', 'S/N#5CG1234ABC'). Run straight into the
+    # serial ('SN5CG1234ABC') it could just as well be the serial's own first
+    # letters ('SNX12345' is a real serial), so it only comes off when that is
+    # what makes the value a serial: the whole value fails SerialPattern and
+    # what is left matches it. With a tight SerialPattern (as the README
+    # advises) that tells the two apart; with a loose one the value is kept.
+    $prefixes = @(@($cfg.StripPrefixes) | ForEach-Object { "$_" } | Where-Object { $_ -ne '' } | Sort-Object Length -Descending)
+    foreach ($p in $prefixes) {
+        if (-not $s.StartsWith($p, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+        $rest = $s.Substring($p.Length)
+        if ($p -match '[^A-Za-z0-9]$' -or $rest -match '^[\s:#.]') {
+            $s = $rest.TrimStart(' ', "`t", ':', '#', '.').Trim()
+        } else {
+            $cand = $rest.Trim()
+            if ($cand -ne '' -and $s -notmatch $cfg.SerialPattern -and $cand -match $cfg.SerialPattern) { $s = $cand }
         }
+        break
     }
     # The QR code on HP (and many other) boxes is a GS1 Digital Link:
     #   https://hpsmart.com/QRC/I0B/01/<GTIN>/21/<serial>?240=<part>&422=<country>

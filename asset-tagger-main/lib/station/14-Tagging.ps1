@@ -131,7 +131,20 @@ function Invoke-TagScan([string]$serial) {
         Add-AssignmentRow $assetId $serial 'Assigned' $txtBatch.Text
     } catch {
         # Not recorded, so the ID is not used up: scanning again reprints the same ID.
-        Set-Status 'LABEL PRINTED BUT NOT SAVED' "$($_.Exception.Message)  Throw away the $assetId label, then scan $serial again." 'error'
+        $saveErr = $_.Exception.Message
+        if ((Test-ActiveIsAvery) -and $printResult) {
+            # On Avery the label was only queued. Take it off the sheet: the
+            # same asset ID is still next, so leaving it would print that ID
+            # twice, once for this serial (unrecorded) and once for the next.
+            # Memory first; if the queue file can't be saved either, the entry
+            # left in it is dropped at the next start, as its pairing was never
+            # recorded.
+            try { $null = Remove-AveryQueueItem -AssetId $assetId -Serial $serial } catch { }
+            Update-AveryUi
+            Set-Status 'NOT SAVED' "$saveErr  Nothing was recorded and the $assetId label was taken off the waiting Avery sheet. Scan $serial again." 'error'
+            return
+        }
+        Set-Status 'LABEL PRINTED BUT NOT SAVED' "$saveErr  Throw away the $assetId label, then scan $serial again." 'error'
         return
     }
     $script:Queue.RemoveAt(0)
@@ -555,6 +568,16 @@ $btnVoid.Add_Click({
     $note = "voided: $why"
     if ("$($txtBatch.Text)".Trim()) { $note += " - $("$($txtBatch.Text)".Trim())" }
     Add-AssignmentRow $id $sn 'Void' $note
+    # A label still waiting on the Avery sheet comes off it: the ID goes back
+    # to the front of the pool, so leaving it queued would print that ID for
+    # this voided serial and again for the next device.
+    $queued = Get-AveryQueuedItem $id
+    if ($queued) {
+        # A queue file that can't be saved still drops it at the next start,
+        # since the pairing is no longer recorded.
+        try { $null = Remove-AveryQueueItem -Item $queued } catch { }
+        Update-AveryUi
+    }
     $script:AssignedById.Remove($id)     | Out-Null
     $script:AssignedBySerial.Remove($sn) | Out-Null
     $script:AssignedAt.Remove($id)       | Out-Null
@@ -568,7 +591,8 @@ $btnVoid.Add_Click({
     if ($script:Filter -ne '') { Build-PoolView; Update-MatchLabel }
     Show-NextRow
     $where = if ($inPool) { 'returned to the front of the pool' } else { 'untagged (it is not one of this station''s IDs, so it is not reused)' }
-    Set-Status 'VOIDED' "$id $where. Destroy the printed label." 'warn'
+    $label = if ($queued) { 'Its label was taken off the waiting Avery sheet.' } else { 'Destroy the printed label.' }
+    Set-Status 'VOIDED' "$id $where. $label" 'warn'
     Update-Counters
     Reset-Input
 })

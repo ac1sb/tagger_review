@@ -246,6 +246,16 @@ if (-not $UiTest) {
 try {
     Initialize-Data
     Initialize-Students
+    # Avery labels still waiting for a sheet from the last session. One whose
+    # pairing is no longer recorded is dropped: printing it would put an asset
+    # ID on a label that assignments.csv does not back.
+    $script:AveryQueueRestored = @{ Loaded = 0; Dropped = @() }
+    if (${function:Import-AveryQueue}) {
+        $script:AveryQueueRestored = Import-AveryQueue -IsCurrent {
+            param($a, $s)
+            $script:AssignedById.ContainsKey($a) -and [string]$script:AssignedById[$a] -eq $s
+        }
+    }
 } catch {
     [System.Windows.Forms.MessageBox]::Show("$($_.Exception.Message)", 'Startup failed',
         [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null

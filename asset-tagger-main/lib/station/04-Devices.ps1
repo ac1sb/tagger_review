@@ -127,19 +127,41 @@ function Invoke-LabelReplacement {
     $now = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $suffix = if ("$Batch".Trim() -ne '') { " - $("$Batch".Trim())" } else { '' }
 
+    # The ID as the pool spells it (a typed ID may differ in case).
     if ($Plan.Action -eq 'record') {
         $exact = @($script:Queue | Where-Object { $_ -eq $a } | Select-Object -First 1)
-        if ($exact.Count -gt 0) { $script:Queue.Remove($exact[0]); $a = [string]$exact[0] }
+        if ($exact.Count -gt 0) { $a = [string]$exact[0] }
+    }
+    # Every row this replacement needs, in one write, before the station
+    # changes its own state - as a scan does. If the write fails, a label
+    # only queued on an Avery sheet is taken off it again, so nothing is
+    # left that the log does not back.
+    $rows = @()
+    if ($Plan.Action -eq 'record') { $rows += Format-AssignmentRow $a $s 'Assigned' "recorded from a replacement label$suffix" }
+    $rows += Format-AssignmentRow $a $s 'Reprint' "replacement label ($($Plan.Kind))$suffix"
+    try {
+        Add-LogLines $script:AssignPath $rows
+    } catch {
+        $err = $_.Exception.Message
+        if ((Test-ActiveIsAvery) -and $result) {
+            $item = @($script:AveryQueue) | Where-Object { $_.AssetId -eq $a -and $_.Serial -eq $s } | Select-Object -Last 1
+            try { Remove-AveryQueuedLabel $item } catch { }
+            Update-AveryUi
+            throw "$err Nothing was recorded, and the label was taken off the waiting Avery sheet."
+        }
+        throw "$err Nothing was recorded. If the label printed, throw it away and try again."
+    }
+
+    if ($Plan.Action -eq 'record') {
+        if ($script:Queue.Contains($a)) { $script:Queue.Remove($a) }
         $script:AssignedById[$a]     = $s
         $script:AssignedBySerial[$s] = $a
         $script:AssignedAt[$a]       = $now
-        Add-AssignmentRow $a $s 'Assigned' "recorded from a replacement label$suffix"
         Update-RowContent $a
         Update-NextPointer
         if ($script:Filter -ne '') { Build-PoolView; Update-MatchLabel }
         Update-Counters
     }
-    Add-AssignmentRow $a $s 'Reprint' "replacement label ($($Plan.Kind))$suffix"
     $script:ReprintBySerial[$s] = @{ AssetId = $a; At = $now }
 
     $isSheet = Test-ActiveIsAvery
@@ -268,6 +290,19 @@ function Get-AveryQueuedItem([string]$AssetId) {
     return (@($script:AveryQueue) | Where-Object { $_.AssetId -eq $AssetId } | Select-Object -First 1)
 }
 
+function Save-AveryQueueIfAny {
+    # Saves the Avery queue after a change made in place here (the engine may
+    # not be loaded, e.g. in the stand-alone tests).
+    if (${function:Save-AveryQueue}) { Save-AveryQueue }
+}
+
+function Remove-AveryQueuedLabel($Item) {
+    # Takes one waiting label off the Avery queue and saves it.
+    if (-not $Item) { return }
+    if (${function:Remove-AveryQueueItem}) { $null = Remove-AveryQueueItem -Item $Item }
+    else { $script:AveryQueue.Remove($Item) }
+}
+
 function Invoke-Reassign {
     <#
         Carries out a 'reassign' plan. With -Print the corrected label is
@@ -285,6 +320,7 @@ function Invoke-Reassign {
     $printed = $false
     if ($queued) {
         $queued.Serial = $s
+        try { Save-AveryQueueIfAny } catch { $queued.Serial = $old; throw }
     } elseif ($Print) {
         $null = Invoke-PrintLabel $a $s
         $printed = $true
@@ -295,7 +331,7 @@ function Invoke-Reassign {
             (Format-AssignmentRow $a $old 'Void' "reassigned to $s$suffix"),
             (Format-AssignmentRow $a $s 'Assigned' "reassigned from $old$suffix"))
     } catch {
-        if ($queued) { $queued.Serial = $old }
+        if ($queued) { $queued.Serial = $old; try { Save-AveryQueueIfAny } catch { } }
         $p = if ($printed) { ' The corrected label DID print - keep it, and click Reassign again (untick printing) once the file is closed.' } else { '' }
         throw "$($_.Exception.Message)$p"
     }
@@ -335,7 +371,6 @@ function Invoke-Untag {
     $suffix = if ("$Batch".Trim() -ne '') { " - $("$Batch".Trim())" } else { '' }
 
     $queued = Get-AveryQueuedItem $a
-    if ($queued) { $script:AveryQueue.Remove($queued) }
 
     # An ID going back on the list can't stay with a student.
     $wasWith = ''
@@ -345,6 +380,10 @@ function Invoke-Untag {
     }
 
     Add-AssignmentRow $a $old 'Void' "untagged$why$suffix"
+    # Off the waiting Avery sheet only now that the Void is saved. A queue
+    # file that can't be saved still drops it at the next start, since the
+    # pairing is no longer recorded.
+    if ($queued) { try { Remove-AveryQueuedLabel $queued } catch { } }
     $script:AssignedById.Remove($a)       | Out-Null
     $script:AssignedBySerial.Remove($old) | Out-Null
     $script:AssignedAt.Remove($a)         | Out-Null
