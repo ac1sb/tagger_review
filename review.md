@@ -231,3 +231,163 @@ The regression tests' function lists include the new helpers, and `RecordSafetyT
   - check the `aud` / `iss` fields in `Get-JwtEmail` even though the email is only displayed;
   - in `Wait-GoogleRedirect`, check the request path, not just the presence of `code` / `error`, so a stray local request can't end the wait.
 - `Start-Demo.ps1` copies the station config but doesn't set `UpdateGoogleOnHandOut = $false` or clear `DistributionOus`. The demo can't reach Google today only because the sign-in file sits next to the (temporary) data. Turn them off explicitly, as `-UiTest` already does.
+
+## Gaps to plan for
+
+These aren't bugs. They are things the station doesn't do yet and will need to. Each part says what exists today, what's missing, and one way to add it that fits the current design (append-only logs, replayed at start-up).
+
+### 1. A proper asset audit
+
+**What exists today:**
+- **Cart audit** (Manage > Carts > Audit; `Get-CartAudit` and `Format-CartAudit` in `18-Carts.ps1`). Scan every device in one cart, then **Check cart** lists MISSING, FROM ANOTHER CART, NOT IN A CART and NOT TAGGED. It covers one cart at a time, and the result is shown but not saved.
+- **Fleet reports** (Manage > Reports, `19-Fleet.ps1`), such as "Haven't synced in N days (lost, broken or in a drawer)", Needs reconciling and "Tagged at this station, not in Google". They come from Google's copy, so they say when Google last heard from a Chromebook, not whether anyone has seen it.
+- **Bulk return**, the **record check** (`Get-RecordProblems`) and the **reconciliation report** (`Get-ReconcileRows`). These compare the station's records with each other or with Google.
+
+**What's missing:**
+- **No audit of a place or of everything.** There's no way to say "audit this school" (or this room, or every spare), scan what is physically there, and get back found, missing, unexpected and in the wrong place.
+- **Nothing is kept.** There's no audit history and no "last seen" date for each device. "When did anyone last see this device?" has no answer, and there's no record that an inventory was done.
+- **Lost and stolen aren't states.** They exist only as suggested reasons under Decommission (the `$sug` list in `04-Devices.ps1`), saved as free-text notes. A device can't be marked "missing, still looking", and lost devices can't be counted apart from ones broken beyond repair.
+- **Location stops at the school.** `device-places.csv` and staging hold a school, an OU and Google's location field, set at hand-out and check-in. There's no room or closet level, and a spare on a shelf has no place beyond its school.
+- **Property-record fields.** Purchase order, funding source, cost and purchase date exist only as free text in Notes (the Batch / PO box).
+- **Rules to check with the business office.** Under the federal rule (2 CFR 200.313), a physical inventory every two years is required only for "equipment" above a cost threshold. A single Chromebook usually falls below it. Many states and district policies, though, require inventories of computers whatever they cost, and auditors often ask for one.
+
+**One way to add it:**
+- **An Audit mode** next to Tag, Hand out and Check in (or a tab in Manage):
+  - Start an audit by scope: a school, a room, a cart, an OU, the spares, or everything.
+  - The station works out which devices should be there when the audit starts, and saves that list.
+- **A new append-only log, `data\audits.csv`.**
+  - Each scan writes one row: `AuditId,AssetID,Serial,Result,Place,TimestampUtc,Operator,Station`.
+  - Result is one of:
+    - Found;
+    - WrongPlace, with where the records put the device;
+    - Unexpected: tagged, but not in the audit's scope;
+    - NotTagged: a serial the station doesn't know;
+    - Duplicate.
+  - Start and Close rows record each audit's scope, how many devices it expected, and who closed it.
+  - The log is replayed at start-up like the others. An audit can stay open over several days and be scanned from several PCs (under the lock rules of #10), since scans only add rows.
+- **Closing an audit** lists every expected device that wasn't scanned as Missing. It exports the result as CSV, and as HTML in the report style `05-Backup.ps1` already uses.
+- **Last seen.**
+  - At replay, every scan of a device anywhere updates its "last seen": tagging, hand-out, check-in, a cart audit, an audit or a bulk return.
+  - A new fleet report, "Not seen in N days", lists devices nobody has scanned.
+  - For a Chromebook, show Google's last sync beside it. A device that synced yesterday but hasn't been scanned in a year is probably in a student's bag, not lost.
+  - Google can also return each device's last known network (`lastKnownNetwork`), which the station doesn't ask for today. Its public IP address can show which building a Chromebook last connected from.
+- **New states**, added to `$script:ConditionStatuses`:
+  - `Missing`: looked for and not found. The device still counts, and is still in Google.
+  - `Lost` and `Stolen`: out of service, with the date and an optional police or incident number in the note.
+  - A **Found** action puts the device back in service, as Spare already does for NotCollected.
+  - If the district decides it's policy, a missing Chromebook can also be disabled in Google, which locks it. Manage already has a Disable action, so this is mostly a matter of offering it when a device is marked Missing.
+- **Rooms.** Add an optional `locations.csv` (School, Room), and a Room column on the audit log and the place log. The room is picked once per audit and kept until changed, like Stage for school.
+- **Asset details.** Add an optional `asset-details.csv`, one row per asset ID: PO, funding source, cost, purchase date, warranty end and vendor. That gives the property-record fields a home. The existing import code can fill it from the purchasing spreadsheet.
+
+### 2. Tagging and recording devices that aren't Chromebooks
+
+**What exists today:**
+- The asset ID pool, the labels, pairing (`assignments.csv`), hand-out and check-in, carts and conditions don't care what the device is. A serial is a serial.
+- Each label profile has its own serial rules (`SerialMustContain`, `SerialPattern` and `StripPrefixes` are per profile). A profile for laptops from another maker can therefore drop the HP "CND" requirement.
+
+**What's missing:**
+- **Nothing records what a device is.**
+  - `assignments.csv` holds `AssetID,Serial,Status,TimestampUtc,Operator,Notes`.
+  - Make and model come only from Google's copy. For anything that isn't in Google, the station knows only the serial.
+  - There's no type (laptop, iPad, hotspot, projector, document camera, charger), and no make or model, so there's no way to count or report by type.
+- **Hand-out and the Google steps assume a Chromebook.**
+  - **Update Google on hand-out** is on by default. Handing out a non-Chromebook then fails the Google update ("Google has no Chromebook with serial ...").
+  - The device goes on the retry list and never leaves it.
+  - It also shows up in "Tagged at this station, not in Google" and in Needs reconciling.
+  - Recycle, OU placement, and the end-of-updates and needs-attention reports are Chromebook-only by nature.
+- **One pool, one series of IDs.** Every device takes its ID from the same `asset_ids.csv`. That's fine if the district uses one series. Some districts use a prefix per type (CB-, LT-, IP-), which needs several pools or a pool per profile.
+- **The serial rules follow the label profile, not the device.**
+  - The committed `config.json` requires "CND" in every serial, which refuses most other makers' serials.
+  - An operator who forgets to switch profile gets WRONG BARCODE.
+  - One who switches and forgets to switch back loses the check for the next Chromebook batch.
+- **Wording.** The UI and the README say "Chromebook" throughout:
+  - File > **Recycle Chromebooks...**, list headings and messages;
+  - 34 times in `21-Workspace.ps1`, 19 in `17-Google.ps1`, 18 in `19-Fleet.ps1`, and 19 in the README.
+
+**One way to add it:**
+- **A device type for each tagged device.**
+  - Keep it in a replayed `device-types.csv` (`AssetID,Type,Make,Model`), or in `asset-details.csv` above.
+  - Set it from a **Device type** box next to Batch / PO in Tag mode, kept until changed like Stage for school. A label profile can name a default type.
+  - Fill in make and model from Google for Chromebooks.
+- **Mark each type as managed in Google or not.** Only Google-managed types get:
+  - the Google look-ups;
+  - the Google update at hand-out;
+  - the retry list;
+  - the Google reports. "Tagged at this station, not in Google" skips the other types.
+
+  This is the change that stops non-Chromebooks from piling up on the retry list.
+- **Move the serial rules to the device type**, falling back to the profile's. Picking "iPad" then sets both the label and the right serial check.
+- **Optionally, an ID series per type.** Add a `Type` or `Prefix` column to `asset_ids.csv`. The free IDs (`$script:Queue`, built in `02-Records.ps1`) would then be kept per type, and Tag would take the next ID from the picked type's series.
+- **Use the type everywhere else:**
+  - as a list column, and in the text Find searches;
+  - in the reports and the export;
+  - as an audit scope.
+- **Decide how to record accessories** handed out with a device (chargers, cases, hotspots), before building: either as a second asset ID on the same hand-out, or as a note.
+- **Say "device" in the UI**, except where a step really is Chromebook-only.
+
+### 3. Running on Linux or a Chromebook
+
+**Where it stands:**
+- The station is a Windows program: about 21,000 lines of Windows PowerShell 5.1.
+- Its UI and printing are built on parts that exist only on Windows.
+- The record logic itself is portable. The replay, the look-ups, the list logic and the regression tests used in this review all ran under PowerShell 7 on Linux.
+
+**What ties it to Windows** (the Linux behaviour of DPAPI, `System.Drawing`, the environment variables and the paths was checked with PowerShell 7.4 on Linux):
+
+| Part | Used for | On Linux or ChromeOS |
+|---|---|---|
+| WinForms (`System.Windows.Forms`: 18 files, about 700 uses, 45 `ShowDialog` calls) | the whole UI | Not available in PowerShell 7 outside Windows. The UI would have to be rewritten. |
+| `System.Drawing` (19 files, about 1,150 uses) | layout, colours, the label preview, Avery sheets (`System.Drawing.Printing`) | Since .NET 6 it is supported only on Windows. On Linux it fails on first use. |
+| Brother b-PAC (`bpac.Document` COM, 7 files) | Brother labels from `.lbx` templates | Windows only, and needs 32-bit PowerShell (`Run-32bit.cmd`). |
+| DYMO Connect's local web service (`lib/Dymo-Engine.ps1`) | DYMO labels | DYMO Connect runs only on Windows and macOS. |
+| Excel COM (`06-AssetImport.ps1`) | importing `.xlsx` asset lists | Needs Windows and Excel. CSV import works anywhere. |
+| DPAPI (`ConvertFrom-SecureString`, `17-Google.ps1`) | protecting the saved Google refresh token | On Linux the call works but **doesn't encrypt**: it writes out the token as hex. A port needs another store (the system keyring), or must refuse to save the token. |
+| `$env:USERNAME`, `$env:COMPUTERNAME`, `%USERPROFILE%` | the Operator column of every log; the backup folder's name (`05-Backup.ps1`); the committed `BackupFolder` | Not set on Linux. Every record would have a blank operator, and backups would go to the wrong folder. |
+| `explorer.exe`, `rundll32 printui.dll`, `Microsoft.VisualBasic` AppActivate, `SystemSounds`, the `.cmd` launchers, `tools/Install-Shortcut.ps1` (WScript.Shell) | opening folders, printer settings, bringing the window forward, beeps, starting the app | Windows only. Each needs a replacement or a guard. |
+
+**What already works on Linux:**
+- Relative paths written with `\` (such as `'lib\station'`, and `data\\issues.csv` in `config.json`). `Join-Path` turns the separators into `/`.
+- The Google sign-in: the loopback `TcpListener`, PKCE, and `Start-Process` to open the browser.
+- The CSV logs.
+
+**Chromebook specifics:**
+- A managed school Chromebook runs Chrome, Android apps and, only if the admin allows it, a Linux container (Crostini).
+- Crostini is often turned off by policy on managed devices.
+- Linux apps can use a USB device only once it has been shared with Linux in ChromeOS settings.
+- Brother or DYMO printing from inside the container would need Linux drivers for those exact printers.
+- So even after a port, "PowerShell 7 in Crostini" isn't a realistic station.
+- USB barcode scanners work everywhere, since they type like a keyboard.
+
+**Options, cheapest first:**
+1. **Keep the Windows stations, and use a Chromebook as a screen.**
+   - Use Chrome Remote Desktop, or Remote Desktop to a Windows PC or VM.
+   - No code changes. The label printer stays on the Windows side, or is a network printer.
+   - A USB scanner on the Chromebook types into the remote session.
+   - Good for a second operator; no use for a station away from the network.
+2. **Split the code into a portable core and a Windows UI.**
+   - Move the record, look-up and list logic (the parts that ran on Linux in this review) out of the UI files, into modules that don't touch WinForms or `System.Drawing`.
+   - Fix the items in the table above that the core uses: the operator name, the backup folder and the token store.
+   - Run the tests on Linux in CI.
+   - On its own this doesn't run on a Chromebook. It is the first step towards option 3, and makes the Windows app easier to test.
+3. **A web UI over the same records.**
+   - A small web server serves the station's pages to any browser, including a Chromebook's. It could run on a Windows or Linux machine (PowerShell 7's `HttpListener`, or ASP.NET Core), or be hosted.
+   - Labels become PDF or HTML pages printed from the browser, or are sent to a print server.
+   - ChromeOS prints only to printers it supports without a driver (IPP Everywhere) or that it ships a driver for. Check each label printer model. A plain sheet printer for Avery labels is the safe choice.
+   - Any Chromebook on the network can then be a station.
+   - It also removes the shared-folder lock problem (#10), since one server owns the files.
+   - Trade-offs:
+     - the UI, the largest part of the code, has to be rewritten;
+     - there is a server to run;
+     - student data travels over the network, so the server needs sign-in and HTTPS.
+4. **A Google-native app** (Apps Script or AppSheet, with the records in a Google Sheet or a database).
+   - The district already runs Google Workspace and Chromebooks. Sign-in and the Admin SDK come built in, and it runs on any Chromebook.
+   - Trade-offs:
+     - a complete rewrite;
+     - Apps Script quotas and speed limits for 10,000-row lists;
+     - labels printed only through the browser;
+     - where the records live, and how long they are kept, becomes a Google Workspace settings question.
+
+**Suggestion:**
+- Do option 2 whatever else is decided. It pays off on Windows too.
+- Choose between options 1 and 3 by how many stations are needed away from a Windows PC.
+- If a Chromebook station is a must, plan for option 3. Build the audit and device-type work (parts 1 and 2 above) in the portable core, so it doesn't have to be written twice.
