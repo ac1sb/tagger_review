@@ -133,9 +133,13 @@ function Get-OtherStationAlive {
     $ok = [DateTime]::TryParseExact($f[2], 'yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture,
         ([System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal), [ref]$at)
     $fresh = if ($script:AliveMinutes) { [double]$script:AliveMinutes } else { 3 }
-    if (-not $ok -or ([DateTime]::UtcNow - $at).TotalMinutes -gt $fresh) { return '' }
+    # Stale when older than that - or stamped further ahead than that, by a
+    # PC whose clock is wrong: after a crash there, its file would otherwise
+    # keep this PC out until this clock caught up.
+    $age = if ($ok) { ([DateTime]::UtcNow - $at).TotalMinutes } else { 0 }
+    if (-not $ok -or $age -gt $fresh -or $age -lt -$fresh) { return '' }
     $script:LockPc = $f[0]
-    return "$($f[0]) (user $($f[1]); the records are in a synced folder)"
+    return "$($f[0]) (user $($f[1]); the records are in a synced folder. If the station isn't open there, try again in $fresh minutes)"
 }
 function Clear-StationAlive {
     if (-not $script:StationAliveOn) { return }

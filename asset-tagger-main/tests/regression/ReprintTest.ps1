@@ -13,7 +13,7 @@ function Get-FunctionText([string]$Text, [string]$Name) {
     $d = 0; for ($i = $start; $i -lt $lines.Count; $i++) { $d += ([regex]::Matches($lines[$i], '\{')).Count; $d -= ([regex]::Matches($lines[$i], '\}')).Count
         if ($d -le 0 -and $i -gt $start) { return ($lines[$start..$i] -join "`n") } }
 }
-foreach ($fn in 'Find-TaggedAssetId', 'Get-SelectedTaggedId') { . ([scriptblock]::Create((Get-FunctionText $src $fn))) }
+foreach ($fn in 'Find-HashtableVersionField', 'Get-StoredKey', 'Find-TaggedAssetId', 'Get-SelectedTaggedId') { . ([scriptblock]::Create((Get-FunctionText $src $fn))) }
 $m = [regex]::Match($src, '(?s)\$btnReprint\.Add_Click\(\{(.*?)\n\}\)')
 if (-not $m.Success) { throw 'handler not found' }
 $handler = [scriptblock]::Create($m.Groups[1].Value)

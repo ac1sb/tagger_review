@@ -79,12 +79,19 @@ function Get-OldAssetWaiting([string]$AssetId) {
 function Get-OldListAssetIds {
     # Asset IDs from the old list still waiting for a serial, as spelled there.
     if (-not $script:OldByAsset) { return @() }
-    return @($script:OldByAsset.Keys | Where-Object { -not $script:AssignedById.ContainsKey($_) })
+    $out = New-Object System.Collections.Generic.List[string]
+    $tagged = $script:AssignedById
+    foreach ($k in $script:OldByAsset.Keys) { if (-not $tagged.ContainsKey($k)) { $out.Add([string]$k) } }
+    return $out.ToArray()
 }
 
 function Get-OldListWaitingCount {
-    $n = @(Get-OldListAssetIds).Count
-    if ($script:OldBySerial) { $n += @($script:OldBySerial.Keys | Where-Object { -not $script:AssignedBySerial.ContainsKey($_) }).Count }
+    # Plain loops: this runs after every scan (Update-Counters).
+    # Local copies: a $script: lookup on every pass costs more than the test.
+    $n = 0
+    $byId = $script:AssignedById; $bySerial = $script:AssignedBySerial
+    if ($script:OldByAsset) { foreach ($k in $script:OldByAsset.Keys) { if (-not $byId.ContainsKey($k)) { $n++ } } }
+    if ($script:OldBySerial) { foreach ($k in $script:OldBySerial.Keys) { if (-not $bySerial.ContainsKey($k)) { $n++ } } }
     return $n
 }
 
@@ -514,7 +521,7 @@ function Get-UndoImportPlan($Import) {
     $plan = @{ Import = $Import; Void = New-Object System.Collections.ArrayList; Return = New-Object System.Collections.ArrayList
                Waiting = New-Object System.Collections.ArrayList; Kept = New-Object System.Collections.ArrayList }
     $assign = @(Import-Csv -LiteralPath $script:AssignPath)
-    $issues = if (Test-Path -LiteralPath $script:IssuePath) { @(Import-Csv -LiteralPath $script:IssuePath) } else { @() }
+    $issues = @(Read-LogRows $script:IssuePath)
     $conds  = if ($script:ConditionPath -and (Test-Path -LiteralPath $script:ConditionPath)) { @(Import-Csv -LiteralPath $script:ConditionPath) } else { @() }
     for ($i = 0; $i -lt $assign.Count; $i++) {
         $r = $assign[$i]

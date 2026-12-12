@@ -574,10 +574,21 @@ function Set-Status([string]$Main, [string]$Sub, [string]$Kind) {
     if ($Kind -eq 'info')  { [System.Media.SystemSounds]::Asterisk.Play() }
 }
 
-function Set-RowStyle($Item, [string]$Id) {
-    if (${function:Test-WorkspaceRow} -and (Test-WorkspaceRow $Id)) { Update-WorkspaceRow $Item $Id; return }
+function Test-ListedWorkspaceRow([string]$Id) {
+    # Test-WorkspaceRow, skipped when there are no Google rows (Tag devices,
+    # or no OU picked): the list asks for every row.
+    return ($script:WorkspaceRows -and $script:WorkspaceRows.Count -and ${function:Test-WorkspaceRow} -and (Test-WorkspaceRow $Id))
+}
+
+function Set-RowStyle($Item, [string]$Id, $Cond = $null, $FollowUp = $null, [switch]$Known) {
+    # -Known: the caller (Update-RowContent) has ruled out a Google row and
+    # passes the device's -Cond and -FollowUp, so they aren't looked up twice.
+    if (-not $Known) {
+        if (Test-ListedWorkspaceRow $Id) { Update-WorkspaceRow $Item $Id; return }
+        $Cond = if ($script:AssignedById.ContainsKey($Id) -and $script:ConditionByAsset -and $script:ConditionByAsset.ContainsKey($Id)) { Get-DeviceCondition $Id } else { $null }
+    }
     $Item.ForeColor = [System.Drawing.SystemColors]::WindowText
-    $cond = if ($script:AssignedById.ContainsKey($Id)) { Get-DeviceCondition $Id } else { $null }
+    $cond = $Cond
     if ($cond) {
         # Out of service: amber for broken (may come back), grey for decommissioned,
         # teal for not collected yet (bulk swap; Bulk return collects it).
@@ -593,7 +604,8 @@ function Set-RowStyle($Item, [string]$Id) {
         $Item.Font = $fontRowBold
         return
     }
-    if ($script:FollowUpEntries -and $script:FollowUpEntries.Count -and (Get-DeviceFollowUp $Id)) {
+    $fuHere = if ($Known) { $FollowUp } elseif ($script:FollowUpEntries -and $script:FollowUpEntries.Count) { Get-DeviceFollowUp $Id } else { $null }
+    if ($fuHere) {
         # Only partly imported: lavender until it is sorted out (check-up report).
         $Item.BackColor = $clrRowImport
         $Item.Font = $fontRowBold
@@ -619,15 +631,22 @@ function Set-RowStyle($Item, [string]$Id) {
 }
 
 function Update-RowContent([string]$Id) {
-    # A row a search hides is kept current too (Build-PoolView -Reuse shows it again).
+    # Every copy of the row, shown or not: a row a search hides is kept
+    # current too (Build-PoolView -Reuse shows it again).
     $script:HayCache.Remove($Id)
-    $item = $script:ItemById[$Id]
-    if (-not $item) { $item = Find-CachedRow $Id; if (-not $item) { return } }
+    foreach ($item in (Get-RowItems $Id)) { Update-RowItem $item $Id }
+}
+
+function Update-RowItem($item, [string]$Id) {
+    # Fills one row's cells and colour from the records.
     # A Chromebook from Google the station doesn't have (21-Workspace.ps1).
-    if (${function:Test-WorkspaceRow} -and (Test-WorkspaceRow $Id)) { Update-WorkspaceRow $item $Id; return }
+    if ($script:WorkspaceRows -and $script:WorkspaceRows.Count -and (Test-ListedWorkspaceRow $Id)) { Update-WorkspaceRow $item $Id; return }
+    # This runs for every row when the list is built: each lookup below is
+    # guarded by a ContainsKey that is true whenever the function could say
+    # yes, so most rows skip the call.
     $assigned = $script:AssignedById.ContainsKey($Id)
     $item.SubItems[2].Text = if ($assigned) { $script:AssignedById[$Id] } else { '' }
-    $cond = if ($assigned) { Get-DeviceCondition $Id } else { $null }
+    $cond = if ($assigned -and $script:ConditionByAsset -and $script:ConditionByAsset.ContainsKey($Id)) { Get-DeviceCondition $Id } else { $null }
     $fu = if ($script:FollowUpEntries -and $script:FollowUpEntries.Count) { Get-DeviceFollowUp $Id } else { $null }
     $issued = [bool]($assigned -and $script:IssuedByAsset -and $script:IssuedByAsset.ContainsKey($Id))
     $item.SubItems[3].Text = if ($cond) { Get-ConditionLabel $cond.Status }
@@ -641,8 +660,9 @@ function Update-RowContent([string]$Id) {
                                  elseif ($script:OldByAsset -and $script:OldByAsset.ContainsKey($Id)) { 'Needs serial' }
                                  else { 'Not tagged' }
                              }
-                             elseif ($assigned -and (Test-SpareDevice $Id)) { 'Spare' }
-                             elseif ($assigned -and $script:CartByAsset -and $script:CartByAsset.ContainsKey($Id) -and -not ($script:IssuedByAsset -and $script:IssuedByAsset.ContainsKey($Id))) { 'In cart' }
+                             # Test-SpareDevice, with what is known here: no condition (above).
+                             elseif ($assigned -and $script:ReturnedAssets -and $script:ReturnedAssets.ContainsKey($Id) -and -not $issued -and -not ($script:CartByAsset -and $script:CartByAsset.ContainsKey($Id))) { 'Spare' }
+                             elseif ($assigned -and $script:CartByAsset -and $script:CartByAsset.ContainsKey($Id) -and -not $issued) { 'In cart' }
                              elseif ($assigned) { if ($script:ImportedIds -and $script:ImportedIds.ContainsKey($Id)) { 'Old list' } else { 'Tagged' } }
                              elseif ($script:OldByAsset -and $script:OldByAsset.ContainsKey($Id)) { 'Needs serial' }
                              else { 'Available' }
@@ -660,7 +680,7 @@ function Update-RowContent([string]$Id) {
                                  elseif ($cond) { Format-DeviceCondition $cond }
                                  elseif ($cartText) { $cartText }
                                  elseif ($script:FlaggedAssets -and $script:FlaggedAssets.ContainsKey($Id)) { "$($script:FlaggedAssets[$Id])" }
-                                 elseif ($fu -or (Get-OldAssetWaiting $Id)) {
+                                 elseif ($fu -or ($script:OldByAsset -and $script:OldByAsset.ContainsKey($Id) -and (Get-OldAssetWaiting $Id))) {
                                      # Waiting for its serial: who the old list has it with, first.
                                      $who = Get-OldStudentText $Id
                                      $why = if ($fu) { "Import: $($fu.Problem)" } else { '' }
@@ -668,14 +688,14 @@ function Update-RowContent([string]$Id) {
                                  }
                                  else { '' }
     }
-    Set-RowStyle $item $Id
+    Set-RowStyle $item $Id -Cond $cond -FollowUp $fu -Known
 }
 
 function Update-NextPointer {
     $old = $script:NextId
     $script:NextId = if ($script:Queue.Count -gt 0) { $script:Queue[0] } else { $null }
     foreach ($id in @($old, $script:NextId)) {
-        if ($id -and $script:ItemById.ContainsKey($id)) { Set-RowStyle $script:ItemById[$id] $id }
+        if ($id) { foreach ($it in (Get-RowItems $id)) { Set-RowStyle $it $id } }
     }
 }
 
@@ -683,6 +703,7 @@ function Update-NextPointer {
 # (Update-RowContent) or the list is built afresh.
 $script:HayCache = @{}
 function Test-RowMatch([string]$Id) {
+    # Build-PoolView makes the same test inline, for every row.
     if ($script:Filter -eq '') { return $true }
     $hay = $script:HayCache[$Id]
     if ($null -eq $hay) { $hay = Get-RowHay $Id; $script:HayCache[$Id] = $hay }
@@ -690,7 +711,7 @@ function Test-RowMatch([string]$Id) {
 }
 
 function Get-RowHay([string]$Id) {
-    if (${function:Test-WorkspaceRow} -and (Test-WorkspaceRow $Id)) { return [string](Get-WorkspaceRowText $Id) }
+    if ($script:WorkspaceRows -and $script:WorkspaceRows.Count -and (Test-ListedWorkspaceRow $Id)) { return [string](Get-WorkspaceRowText $Id) }
     $serial = if ($script:AssignedById.ContainsKey($Id)) { $script:AssignedById[$Id] } else { '' }
     $iss = if ($script:IssuedByAsset -and $script:IssuedByAsset.ContainsKey($Id)) { $script:IssuedByAsset[$Id] } else { $null }
     $hay = if ($iss) { "$Id $serial $($iss.StudentId) $($iss.Name)" } else { "$Id $serial" }
@@ -701,8 +722,10 @@ function Get-RowHay([string]$Id) {
         $o = $script:OldByAsset[$Id]; $hay += " $($o.StudentName) $($o.StudentText) $(Get-OldStudentText $Id)"
     }
     if ($serial) {
-        $cond = Get-DeviceCondition $Id
-        if ($cond) { $hay += " $(Format-DeviceCondition $cond)" } elseif (Test-SpareDevice $Id) { $hay += ' Spare' }
+        # Guarded as in Update-RowContent: Find builds this for every row.
+        $cond = if ($script:ConditionByAsset -and $script:ConditionByAsset.ContainsKey($Id)) { Get-DeviceCondition $Id } else { $null }
+        if ($cond) { $hay += " $(Format-DeviceCondition $cond)" }
+        elseif ($script:ReturnedAssets -and $script:ReturnedAssets.ContainsKey($Id) -and (Test-SpareDevice $Id)) { $hay += ' Spare' }
     }
     return $hay
 }
@@ -726,24 +749,40 @@ function Get-ListIds {
     # from outside it: tagged from an older list, or waiting for their serial.
     # Tag devices is for new devices only: the station's own pool, without the
     # older devices and without devices the saved Google list shows enrolled.
+    # Plain loops: this runs for every list built, over every device.
+    $byId = $script:AssignedById
     if ($script:ScanMode -eq 'Tag') {
         $enr = Get-EnrolledSerials
         if (-not $enr.Count) { return @($script:Pool) }
-        return @($script:Pool | Where-Object { -not ($script:AssignedById.ContainsKey("$_") -and $enr.ContainsKey([string]$script:AssignedById["$_"])) })
+        $new = [System.Collections.Generic.List[object]]::new()
+        foreach ($x in $script:Pool) {
+            $k = "$x"
+            if (-not ($byId.ContainsKey($k) -and $enr.ContainsKey([string]$byId[$k]))) { $new.Add($x) }
+        }
+        return $new.ToArray()
     }
     $inPool = @{}
     foreach ($x in $script:Pool) { $inPool["$x"] = $true }
-    $extra = @(@($script:AssignedById.Keys) + @(Get-OldListAssetIds) | Where-Object { -not $inPool.ContainsKey("$_") } | Sort-Object -Unique)
+    # Tagged and old-list IDs outside the pool, once each (any capitals),
+    # sorted as Sort-Object sorts text.
+    $seen = @{}
+    $extra = [System.Collections.Generic.List[string]]::new()
+    foreach ($x in @($byId.Keys) + @(Get-OldListAssetIds)) {
+        $k = "$x"
+        if ($inPool.ContainsKey($k) -or $seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true; $extra.Add($k)
+    }
+    $extra.Sort([System.StringComparer]::CurrentCultureIgnoreCase)
     # Hand out and Check in: then the Chromebooks of the picked OUs from the
     # saved copy of Google's list, that the station doesn't have.
     $ws = if (${function:Get-WorkspaceListIds}) { @(Get-WorkspaceListIds) } else { @() }
-    $own = @(@($script:Pool) + $extra)
     # Only the devices of the OUs picked, unless Find has text (21-Workspace.ps1).
-    if (${function:Get-SchoolListFilter}) {
-        $f = Get-SchoolListFilter
-        if ($f) { $own = @($own | Where-Object { Test-StationRowListed "$_" $f }) }
-    }
-    return @($own + $ws)
+    $f = if (${function:Get-SchoolListFilter}) { Get-SchoolListFilter } else { $null }
+    $all = [System.Collections.Generic.List[object]]::new()
+    if ($f) { Select-ListedStationRows $script:Pool $f $all; Select-ListedStationRows $extra $f $all }
+    else { foreach ($x in $script:Pool) { $all.Add($x) }; foreach ($x in $extra) { $all.Add($x) } }
+    foreach ($x in $ws) { $all.Add($x) }
+    return $all.ToArray()
 }
 
 # Rows already built, so a search or leaving Manage doesn't build every row
@@ -760,15 +799,27 @@ function Get-RowCacheSig {
     $ous = if (${function:Get-DistributionOus}) { @(Get-DistributionOus) -join ';' } else { '' }
     return "$($script:ScanMode)|$ous|$($t -join ',')"
 }
-function Find-CachedRow([string]$Id) {
-    foreach ($c in @($script:RowCache.Values)) { $it = $c.Items[$Id]; if ($it) { return $it } }
-    return $null
+function Get-RowItems([string]$Id) {
+    # Every copy of a row: the one shown, and those kept for the list with and
+    # without Find text. Each is a separate row, so a change to one is made to
+    # all, or clearing Find would show the old one again.
+    $shown = $script:ItemById[$Id]
+    if ($shown) { $shown }
+    foreach ($c in @($script:RowCache.Values)) {
+        $it = $c.Items[$Id]
+        if ($it -and -not [object]::ReferenceEquals($it, $shown)) { $it }
+    }
 }
 
 $script:PoolBuilds = 0
 function Build-PoolView {
     # -Reuse: rows built before for the same list are shown again as they are.
-    param([switch]$Reuse)
+    # -KeepHay: the caller changed only rows it has passed to
+    # Update-RowContent (a scan, a reassign, an untag), so the text Find
+    # searches for every other row is still good. Without it a full build
+    # works that out again for every row, which made each scan with Find
+    # text take as long as building the whole list.
+    param([switch]$Reuse, [switch]$KeepHay)
     $script:PoolBuilds++
     $sig = Get-RowCacheSig
     $key = "$sig|$($script:Filter -ne '')"
@@ -778,7 +829,7 @@ function Build-PoolView {
         $keep = @{}
         if ($Reuse) { foreach ($k in @($script:RowCache.Keys)) { if ($k.StartsWith("$sig|")) { $keep[$k] = $script:RowCache[$k] } } }
         $script:RowCache = $keep
-        if (-not $keep.Count) { $script:HayCache = @{} }
+        if (-not $keep.Count -and -not $KeepHay) { $script:HayCache = @{} }
     }
     $lvPool.BeginUpdate()
     # No sorting while rows go in; sorted once at the end.
@@ -788,26 +839,37 @@ function Build-PoolView {
         $script:ItemById = @{}
         $n = 0
         $all = if ($hit) { $hit.All } else { @(Get-ListIds) }
+        # A Google row's text can change with any device (an asset ID clash),
+        # so -KeepHay keeps only the station's own rows.
+        if ($KeepHay -and $script:WorkspaceRows -and $script:WorkspaceRows.Count) { foreach ($w in @($script:WorkspaceRows.Keys)) { $script:HayCache.Remove($w) } }
         $cache = if ($hit) { $hit.Items } else { @{} }
         $script:ListIds = $all
         $script:ListCount = $all.Count
         $new = [System.Collections.Generic.List[string]]::new()
         $rows = [System.Collections.Generic.List[System.Windows.Forms.ListViewItem]]::new()
+        # Test-RowMatch, made here for each row (this loop is every row).
+        $find = $script:Filter
+        $hayCache = $script:HayCache
+        $ic = [System.StringComparison]::OrdinalIgnoreCase
+        $byItem = $script:ItemById
         foreach ($id in $all) {
             # The # column keeps the position in the full pool, so it stays
             # meaningful while a filter is applied.
             $n++
-            if (-not (Test-RowMatch $id)) { continue }
+            if ($find -ne '') {
+                $hay = $hayCache[$id]
+                if ($null -eq $hay) { $hay = Get-RowHay $id; $hayCache[$id] = $hay }
+                if ($hay.IndexOf($find, $ic) -lt 0) { continue }
+            }
             $item = $cache[$id]
             if (-not $item) {
-                $item = [System.Windows.Forms.ListViewItem]::new("$n")
-                [void]$item.SubItems.Add($id)
-                for ($k = 0; $k -lt 6; $k++) { [void]$item.SubItems.Add('') }
+                # The #, the asset ID and six empty cells, in one call.
+                $item = [System.Windows.Forms.ListViewItem]::new([string[]]@("$n", $id, '', '', '', '', '', ''))
                 $cache[$id] = $item
                 $new.Add($id)
             }
             $rows.Add($item)
-            $script:ItemById[$id] = $item
+            $byItem[$id] = $item
         }
         $lvPool.Items.AddRange($rows.ToArray())
         if (-not $hit) { $script:RowCache[$key] = @{ All = $all; Items = $cache } }
@@ -816,7 +878,7 @@ function Build-PoolView {
         if ($new.Count -and $script:ScanMode -in 'HandOut', 'CheckIn' -and ${function:Get-GoogleSentIndex}) {
             $script:GoogleRowCtx = @{ Pending = (Get-GooglePending); Sent = (Get-GoogleSentIndex); Ix = (Get-WorkspaceIndex) }
         }
-        foreach ($id in $new) { Update-RowContent $id }
+        foreach ($id in $new) { Update-RowItem $cache[$id] $id }
         # Rows shown again: the blue pointer rows may have moved meanwhile.
         if ($hit) { foreach ($id in @($script:NextFreeId, $script:NextId)) { if ($id -and $script:ItemById.ContainsKey($id)) { Set-RowStyle $script:ItemById[$id] $id } } }
         if ($script:PoolSort -and ('AssetTagger.ListSorter' -as [type])) {
@@ -883,8 +945,7 @@ function Update-FreePointer {
     $script:NextFreeId = if ($script:ScanMode -eq 'HandOut') { Get-NextFreeDevice } else { $null }
     foreach ($id in @($old, $script:NextFreeId, $script:NextId)) {
         if (-not $id) { continue }
-        $it = $script:ItemById[$id]; if (-not $it) { $it = Find-CachedRow $id }
-        if ($it) { Set-RowStyle $it $id }
+        foreach ($it in (Get-RowItems $id)) { Set-RowStyle $it $id }
     }
 }
 
@@ -905,27 +966,36 @@ function Get-FreeDeviceText {
 function Update-Counters {
     $total = $script:Pool.Count
     $left = $script:Queue.Count
-    # A loop, not a pipeline: this runs after every scan.
-    $done = 0
-    foreach ($x in $script:Pool) { if ($script:AssignedById.ContainsKey($x)) { $done++ } }
+    # How many pool IDs are tagged: a loop, not a pipeline, as this runs after
+    # every scan, and kept until the pool or the pairings change (handing out
+    # and checking in change neither).
+    $v = if (${function:Get-TableVersion}) { Get-TableVersion $script:AssignedById } else { $null }
+    $dc = $script:DoneCountCache
+    if ($null -ne $v -and $dc -and [object]::ReferenceEquals($dc.Pool, $script:Pool) -and $dc.PoolCount -eq $total -and
+        [object]::ReferenceEquals($dc.Table, $script:AssignedById) -and $dc.Version -eq $v) {
+        $done = $dc.Done
+    } else {
+        $done = 0
+        $byId = $script:AssignedById
+        foreach ($x in $script:Pool) { if ($byId.ContainsKey($x)) { $done++ } }
+        $script:DoneCountCache = @{ Pool = $script:Pool; PoolCount = $total; Table = $script:AssignedById; Version = $v; Done = $done }
+    }
     $next = if ($script:NextId) { $script:NextId } else { '(none)' }
     # Devices from an older list: those tagged (outside the pool), and those
     # still waiting for a scan.
     $outside = $script:AssignedById.Count - $done
     $wait = if (${function:Get-OldListWaitingCount}) { Get-OldListWaitingCount } else { 0 }
     $old = if ($outside -gt 0 -or $wait -gt 0) { "     Old list: $outside" + $(if ($wait) { " (+$wait waiting)" } else { '' }) } else { '' }
-    $spare = 0; $out = 0; $unc = 0
-    foreach ($k in @($script:AssignedById.Keys)) {
-        $c = Get-DeviceCondition $k
-        if ($c) { if ($c.Status -eq 'NotCollected') { $unc++ } else { $out++ } } elseif (Test-SpareDevice $k) { $spare++ }
-    }
+    $sc = Get-DeviceServiceCounts
+    $spare = $sc.Spare; $out = $sc.Out; $unc = $sc.NotCollected
     $svc = ''
     if ($spare -gt 0) { $svc += "     Spares: $spare" }
     if ($unc -gt 0) { $svc += "     Not collected: $unc" }
     if ($out -gt 0) { $svc += "     Out of service: $out" }
     $chk = if ($script:FollowUpEntries -and $script:FollowUpEntries.Count) { @(Get-OpenImportFollowUps).Count } else { 0 }
     if ($chk -gt 0) { $svc += "     Check import: $chk" }
-    if ($script:ScanMode -in 'HandOut', 'CheckIn' -and @($script:WorkspaceIds).Count) { $svc += "     From Google: $(@($script:WorkspaceIds).Count)" }
+    $wsCount = if ($null -eq $script:WorkspaceIds) { 0 } elseif ($script:WorkspaceIds -is [System.Collections.ICollection]) { $script:WorkspaceIds.Count } else { 1 }
+    if ($script:ScanMode -in 'HandOut', 'CheckIn' -and $wsCount) { $svc += "     From Google: $wsCount" }
     $pend = if (${function:Get-GooglePending}) { (Get-GooglePending).Count } else { 0 }
     if ($pend -gt 0) { $svc += "     Google not updated: $pend" }
     # Line 1: the pool and the old list. Line 2: what state devices are in.

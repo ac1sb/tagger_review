@@ -1835,7 +1835,7 @@ not only on devices tagged or imported here.
   (`$btnOus`, saved as `DistributionOus` in `config.json`;
   `Set-DistributionOus` calls `Update-WorkspaceList`). `Get-ListIds` keeps
   only the station's own rows in those OUs (`Get-SchoolListFilter`,
-  `Test-StationRowListed`: a device not handed out whose staging is current
+  `Select-ListedStationRows`: a device not handed out whose staging is current
   by its staged school's top-level OU, whatever Google says; else the
   device's OU in the copy, else its last `PlaceByAsset` OU or school, else its
   staged school's top-level OU; a device none of these knows is kept, an
@@ -1847,7 +1847,8 @@ not only on devices tagged or imported here.
   characters or more). A row's ID is Google's asset ID, or the serial when
   Google has none or the ID is taken; `$script:WorkspaceRows` maps it to the
   record. `Update-RowContent`, `Set-RowStyle` and `Test-RowMatch` hand those
-  rows to `Update-WorkspaceRow` / `Get-WorkspaceRowText`. Google's
+  rows to `Update-WorkspaceRow` / `Get-WorkspaceRowText`
+  (`Test-ListedWorkspaceRow`). Google's
   `annotatedUser` is never shown or read into the station. The copy is indexed
   once per change (`Get-WorkspaceIndex`); `Set-GoogleCacheDevice` puts a live
   answer into it and keeps the file's date (the age of the last full read).
@@ -1901,10 +1902,13 @@ The `-UiTest` sandbox starts with `UpdateGoogleOnHandOut` off and no OUs; the
 (`$script:RowCache`), keyed on the mode, the picked OUs, whether Find has text,
 and the write times of the files that decide which devices are listed
 (`Get-RowCacheSig`). Every other change to a row must go through
-`Update-RowContent`, which also updates rows a search hides (`Find-CachedRow`)
-and drops the row's Find text (`$script:HayCache`). A plain `Build-PoolView`
-starts afresh. `Get-NextFreeDevice` walks `$script:ListIds`, the list as last
-built.
+`Update-RowContent`, which updates every copy of the row (`Get-RowItems`: the
+one shown, and those kept for the list with and without Find text, so
+clearing Find never shows an old one) and drops the row's Find text
+(`$script:HayCache`). A plain `Build-PoolView` starts afresh; after a scan,
+reassign, untag or label replacement with Find text, `Build-PoolView -KeepHay`
+keeps the Find text of every row the change didn't touch, except Google rows.
+`Get-NextFreeDevice` walks `$script:ListIds`, the list as last built.
 
 ### Sorting the list
 
@@ -2091,8 +2095,16 @@ Rules for editing:
   `Test-Path`/`Get-Item`; look things up in hashtables, not with
   `Where-Object` over a whole list; and work out anything the same for every
   row once (`$script:GoogleRowCtx`, the per-OU memo in
-  `Get-WorkspaceListIds`). On the station's records these brought starting
-  in Hand out from about 20 s to about 3.5 s.
+  `Get-WorkspaceListIds` and `Select-ListedStationRows`). On the station's
+  records these brought starting in Hand out from about 20 s to about 3.5 s.
+  Also: guard a per-row function call with the `ContainsKey` that decides it
+  (most rows skip it), copy a `$script:` table to a local before a loop, and
+  don't `@()` an array you only read (it copies it).
+- **The same goes for what runs after every scan** (`Update-Counters`,
+  `Get-DeviceServiceCounts`, `Get-OldListWaitingCount`, the student box). A
+  table's key as stored comes from `Get-StoredKey`; caches of a table are kept
+  until it changes (`Get-TableVersion`); `issues.csv` is read with
+  `Read-LogRows`, which parses only rows added since the last read.
 - **Anything that must stop the whole script stays in `Scan-And-Print.ps1`.**
   A top-level `return` in a dot-sourced part only leaves that part, and the
   station would carry on. The headless modes, the 32-bit relaunch, the

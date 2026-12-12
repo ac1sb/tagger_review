@@ -350,7 +350,7 @@ function Export-CheckupReport {
     }
     $exceptions = New-Object System.Collections.ArrayList
     if ($script:IssuePath -and (Test-Path -LiteralPath $script:IssuePath)) {
-        foreach ($r in @(Import-Csv -LiteralPath $script:IssuePath)) {
+        foreach ($r in @(Read-LogRows $script:IssuePath)) {
             if ("$($r.Action)" -ne 'Returned' -or "$($r.Notes)" -notlike 'EXCEPTION:*' -or -not (Test-InRange "$($r.TimestampUtc)")) { continue }
             [void]$exceptions.Add(@((Format-LocalTime "$($r.TimestampUtc)"), "$($r.AssetID)", "$($r.Operator)", "$($r.Notes)"))
         }
@@ -359,7 +359,7 @@ function Export-CheckupReport {
     $uncollected = New-Object System.Collections.ArrayList
     $lastBack = @{}
     if ($script:IssuePath -and (Test-Path -LiteralPath $script:IssuePath)) {
-        foreach ($r in @(Import-Csv -LiteralPath $script:IssuePath)) { if ("$($r.Action)" -eq 'Returned') { $lastBack["$($r.AssetID)"] = $r } }
+        foreach ($r in @(Read-LogRows $script:IssuePath)) { if ("$($r.Action)" -eq 'Returned') { $lastBack["$($r.AssetID)"] = $r } }
     }
     foreach ($a in @($script:AssignedById.Keys | Where-Object { Test-NotCollected $_ } | Sort-Object)) {
         $c = Get-DeviceCondition $a

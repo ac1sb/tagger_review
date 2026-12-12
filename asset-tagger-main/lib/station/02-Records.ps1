@@ -120,30 +120,99 @@ function Initialize-Data {
 # regard to case, as -eq does.
 $script:PoolLookup = $null
 $script:PoolLookupFor = $null
+function Get-PoolCount {
+    # How many IDs the pool holds, without copying it (@($Pool) copies every ID).
+    $p = $script:Pool
+    if ($null -eq $p) { return 0 }
+    if ($p -is [array]) { return $p.Length }
+    return 1
+}
 function Get-PoolLookup {
     $p = $script:Pool
-    if ($null -eq $script:PoolLookup -or -not [object]::ReferenceEquals($script:PoolLookupFor, $p) -or $script:PoolLookupCount -ne @($p).Count) {
+    $n = Get-PoolCount
+    if ($null -eq $script:PoolLookup -or -not [object]::ReferenceEquals($script:PoolLookupFor, $p) -or $script:PoolLookupCount -ne $n) {
         $ix = @{}
         $i = 0
         foreach ($x in @($p)) { $k = "$x"; if (-not $ix.ContainsKey($k)) { $ix[$k] = $i }; $i++ }
         $script:PoolLookup = $ix
         $script:PoolLookupFor = $p
-        $script:PoolLookupCount = @($p).Count
+        $script:PoolLookupCount = $n
     }
     return $script:PoolLookup
 }
 function Get-PoolIndex([string]$AssetId) {
     # The ID's place in the pool, or -1.
-    $ix = Get-PoolLookup
     $k = "$AssetId"
-    if ($k -ne '' -and $ix.ContainsKey($k)) { return [int]$ix[$k] }
+    if ($k -eq '') { return -1 }
+    $ix = Get-PoolLookup
+    if ($ix.ContainsKey($k)) { return [int]$ix[$k] }
     return -1
 }
 function Get-PoolSpelling([string]$AssetId) {
     # The ID as the pool spells it, or '' if it is not in the pool.
     $i = Get-PoolIndex $AssetId
-    if ($i -ge 0) { return [string]@($script:Pool)[$i] }
-    return ''
+    if ($i -lt 0) { return '' }
+    $p = $script:Pool
+    if ($p -is [array]) { return [string]$p[$i] }
+    return [string]$p
+}
+
+# The station's tables (@{}) ignore case, so 'sv-001' finds the entry stored
+# as 'SV-001'; some callers need the key as it is stored. Walking every key
+# for that on each lookup made bulk work (an old-list import, a big selection
+# in the list) take time in proportion to rows x devices. Instead a table's
+# keys are mapped, and the map is used until the table changes. A Hashtable
+# counts its own changes in a private field, read here; if that field can't
+# be found, every lookup walks the keys as before.
+# $null: not looked for yet; $false: not found.
+$script:HashtableVersionField = $null
+function Find-HashtableVersionField {
+    # 'version' in .NET Framework (Windows PowerShell), '_version' in .NET.
+    foreach ($n in 'version', '_version') {
+        $f = [System.Collections.Hashtable].GetField($n, [System.Reflection.BindingFlags]'NonPublic, Instance')
+        if ($f -and $f.FieldType -eq [int]) { return $f }
+    }
+    return $false
+}
+function Get-TableVersion($Table) {
+    # A number that changes whenever Table changes, or $null if it can't be
+    # read (a cache keyed on it is then not used).
+    if ($null -eq $Table -or $Table -isnot [hashtable]) { return $null }
+    $vf = $script:HashtableVersionField
+    if ($null -eq $vf) { $vf = Find-HashtableVersionField; $script:HashtableVersionField = $vf }
+    if (-not $vf) { return $null }
+    return [int]$vf.GetValue($Table)
+}
+
+$script:StoredKeyMaps = @{}
+function Get-StoredKey($Table, [string]$Key, [string]$Name) {
+    # Key as Table (an @{} table) stores it, or '' if Table does not have it.
+    # Name keeps each table's map apart: 'AssignedById', 'Roster', ...
+    if ($null -eq $Table -or $Key -eq '' -or -not $Table.ContainsKey($Key)) { return '' }
+    $vf = $script:HashtableVersionField
+    if ($null -eq $vf) { $vf = Find-HashtableVersionField; $script:HashtableVersionField = $vf }
+    if (-not $vf -or $Table -isnot [hashtable]) {
+        foreach ($k in $Table.Keys) { if ($k -eq $Key) { return [string]$k } }
+        return ''
+    }
+    $v = $vf.GetValue($Table)
+    if ($null -eq $script:StoredKeyMaps) { $script:StoredKeyMaps = @{} }
+    $m = $script:StoredKeyMaps[$Name]
+    if (-not $m -or -not [object]::ReferenceEquals($m.Table, $Table) -or $m.Version -ne $v) {
+        # The first lookup since a change walks the keys, as it always did: a
+        # scan changes the table and then looks up one key, and mapping every
+        # key for that would cost more than the walk. The map is made on the
+        # second lookup with no change between (a run of lookups).
+        $script:StoredKeyMaps[$Name] = @{ Table = $Table; Version = $v; Map = $null }
+        foreach ($k in $Table.Keys) { if ($k -eq $Key) { return [string]$k } }
+        return ''
+    }
+    if ($null -eq $m.Map) {
+        $map = @{}
+        foreach ($k in $Table.Keys) { $map[$k] = [string]$k }
+        $m.Map = $map
+    }
+    return [string]$m.Map[$Key]
 }
 
 function Write-TextFileAtomic {
@@ -252,6 +321,78 @@ function Read-TextFileAuto([string]$Path) {
         $ansi = try { [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage) } catch { [System.Text.Encoding]::Default }
         return $ansi.GetString($b)
     }
+}
+
+$script:LogRowCache = @{}
+function Read-LogRows([string]$Path) {
+    <#
+        Import-Csv for a log the station only appends to (issues.csv): its
+        rows, as objects. The banner after a scan, a right-click on a row and
+        the Live hand-outs window after every hand-out each read the whole
+        hand-out history, and it only grows; so the rows read before are kept
+        and only rows added since are parsed. They are kept only while the
+        file still starts with exactly the bytes they came from (a hash): a
+        log restored from a backup or edited by hand is read afresh. Decoded
+        as Read-TextFileAuto decodes. The rows are shared: don't change them.
+    #>
+    if (-not $Path) { return @() }
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    if (-not [System.IO.File]::Exists($Path)) { return @() }
+    if ($null -eq $script:LogRowCache) { $script:LogRowCache = @{} }
+    $fs = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    try {
+        $ms = New-Object System.IO.MemoryStream
+        $fs.CopyTo($ms)
+        $b = $ms.ToArray()
+    } finally { $fs.Dispose() }
+    # A UTF-16 file can't be cut at a byte 10: read whole every time.
+    $utf16 = $b.Length -ge 2 -and (($b[0] -eq 0xFF -and $b[1] -eq 0xFE) -or ($b[0] -eq 0xFE -and $b[1] -eq 0xFF))
+    if ($utf16) { $script:LogRowCache.Remove($Path); return @(ConvertFrom-Csv -InputObject (Read-TextFileAuto $Path)) }
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $c = $script:LogRowCache[$Path]
+        if ($c -and ($b.Length -lt $c.Length -or [Convert]::ToBase64String($sha.ComputeHash($b, 0, $c.Length)) -ne $c.Hash)) { $c = $null }
+        if (-not $c) {
+            # Read afresh: the encoding and the header line, then the rows below.
+            $start = if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { 3 } else { 0 }
+            $enc = New-Object System.Text.UTF8Encoding($false, $true)
+            if ($start -eq 0) {
+                try { [void]$enc.GetString($b) }
+                catch [System.Text.DecoderFallbackException] {
+                    $enc = try { [System.Text.Encoding]::GetEncoding([System.Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage) } catch { [System.Text.Encoding]::Default }
+                }
+            }
+            $lf = [Array]::IndexOf($b, [byte]10, $start)
+            if ($lf -lt 0) { return @(ConvertFrom-Csv -InputObject (Read-TextFileAuto $Path)) }
+            $c = @{ Enc = $enc; Header = $enc.GetString($b, $start, $lf - $start).TrimEnd("`r"); Length = $lf + 1; Hash = ''
+                    Rows = New-Object System.Collections.Generic.List[object] }
+            $c.Hash = [Convert]::ToBase64String($sha.ComputeHash($b, 0, $c.Length))
+            $script:LogRowCache[$Path] = $c
+        }
+        # Rows added since: up to the last line break, when that ends a row
+        # (an even number of quote marks: not inside a quoted note).
+        $last = [Array]::LastIndexOf($b, [byte]10)
+        if ($last + 1 -gt $c.Length) {
+            $text = $c.Enc.GetString($b, $c.Length, $last + 1 - $c.Length)
+            if ((($text.Length - $text.Replace('"', '').Length) % 2) -eq 0) {
+                $c.Rows.AddRange([object[]]@(ConvertFrom-Csv -InputObject "$($c.Header)`n$text"))
+                $c.Length = $last + 1
+                $c.Hash = [Convert]::ToBase64String($sha.ComputeHash($b, 0, $c.Length))
+            }
+        }
+        $out = $c.Rows.ToArray()
+        # Anything after that (a row still being written, or a last row with
+        # no line break) is read each time, not kept.
+        if ($b.Length -gt $c.Length) {
+            $tail = $c.Enc.GetString($b, $c.Length, $b.Length - $c.Length)
+            if ($tail.Trim()) { $out = @($out) + @(ConvertFrom-Csv -InputObject "$($c.Header)`n$tail") }
+        }
+        return $out
+    } catch [System.Text.DecoderFallbackException] {
+        # Text added since that isn't UTF-8: read whole, as Read-TextFileAuto does.
+        $script:LogRowCache.Remove($Path)
+        return @(ConvertFrom-Csv -InputObject (Read-TextFileAuto $Path))
+    } finally { $sha.Dispose() }
 }
 
 function Read-CsvRecords([string]$Path) {

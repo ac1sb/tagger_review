@@ -344,15 +344,16 @@ h2 { font-size: 15px; margin: 28px 0 10px; }
         (ConvertTo-HtmlText (Get-Date -Format 'yyyy-MM-dd HH:mm')), (ConvertTo-HtmlText $env:USERNAME)))
 
     [void]$sb.AppendLine('<div class="cards">')
+    $sc = Get-DeviceServiceCounts
     foreach ($c in @(
         @{ n = $h.Live.Count;                       l = 'Tagged' },
         @{ n = $script:Pool.Count;                  l = 'Pool size' },
         @{ n = $script:Queue.Count;                 l = 'Remaining' },
         @{ n = $h.Voided.Count;                     l = 'Voided' },
         @{ n = $script:IssuedByAsset.Count;         l = 'With students' },
-        @{ n = @($script:AssignedById.Keys | Where-Object { Test-SpareDevice $_ }).Count; l = 'Spares' },
-        @{ n = @($script:AssignedById.Keys | Where-Object { Test-NotCollected $_ }).Count; l = 'Not collected' },
-        @{ n = @($script:AssignedById.Keys | Where-Object { (Get-DeviceCondition $_) -and -not (Test-NotCollected $_) }).Count; l = 'Out of service' })) {
+        @{ n = $sc.Spare;                           l = 'Spares' },
+        @{ n = $sc.NotCollected;                    l = 'Not collected' },
+        @{ n = $sc.Out;                             l = 'Out of service' })) {
         [void]$sb.AppendLine(('<div class="card"><div class="n">{0}</div><div class="l">{1}</div></div>' -f $c.n, $c.l))
     }
     [void]$sb.AppendLine('</div>')
@@ -402,7 +403,7 @@ h2 { font-size: 15px; margin: 28px 0 10px; }
 
     if ($script:IssuePath -and (Test-Path -LiteralPath $script:IssuePath)) {
         # Every hand-out and return, newest first: who had a device, and when.
-        $rows = @(Import-Csv -LiteralPath $script:IssuePath)
+        $rows = @(Read-LogRows $script:IssuePath)
         [array]::Reverse($rows)
         if ($rows.Count -gt 0) {
             [void]$sb.AppendLine('<h2>Handed out and checked in</h2>')

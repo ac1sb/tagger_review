@@ -33,7 +33,7 @@ function Get-FunctionText {
 }
 
 foreach ($fn in @('ConvertTo-CsvField', 'Get-CleanSerial', 'Add-AssignmentRow', 'Initialize-Data',
-                  'Get-AssignmentHistory', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling', 'Write-TextFileAtomic', 'Get-ReplacementPlan', 'Invoke-LabelReplacement',
+                  'Get-AssignmentHistory', 'Find-HashtableVersionField', 'Get-StoredKey', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolCount', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling', 'Write-TextFileAtomic', 'Get-ReplacementPlan', 'Invoke-LabelReplacement',
                   'Show-ReplaceLabelDialog')) {
     . ([scriptblock]::Create((Get-FunctionText $src $fn)))
 }

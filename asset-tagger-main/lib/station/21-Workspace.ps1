@@ -296,7 +296,7 @@ function Get-SchoolListFilter {
     if ("$($script:Filter)".Trim()) { return $null }
     $ous = @(Get-ListOus)
     if (-not $ous.Count) { return $null }
-    return @{ Ous = $ous; Ix = (Get-WorkspaceIndex) }
+    return @{ Ous = $ous; Ix = (Get-WorkspaceIndex); Memo = @{} }
 }
 
 function Test-OuInList([string]$Ou, $Ous) {
@@ -304,32 +304,55 @@ function Test-OuInList([string]$Ou, $Ous) {
     return $false
 }
 
-function Test-StationRowListed([string]$Id, $Filter) {
-    # Whether a station row belongs to the listed OUs. A device staged for a
-    # school, not handed out now and not handed out or checked in since: by
-    # that school's top-level OU, whatever Google says. Otherwise by its OU in
-    # the saved copy of Google's list; else by where the station last recorded
-    # it (its OU, or its school's OU); else by its staged school's top-level
-    # OU. A device none of these knows is listed (so a newly tagged one
-    # doesn't vanish); an asset ID with no device isn't.
-    $sn = if ($script:AssignedById.ContainsKey($Id)) { [string]$script:AssignedById[$Id] } else { '' }
-    $staging = [bool]${function:Get-StagedSchool}
-    $st = if ($sn -and $staging) { Find-School (Get-StagedSchool $Id) } else { $null }
-    $stTop = if ($st) { "$($st.Top)".Trim() } else { '' }
-    $out = $script:IssuedByAsset -and $script:IssuedByAsset.ContainsKey($Id)
-    if ($stTop -and -not $out -and (Test-StagingCurrent $Id)) { return (Test-OuInList $stTop $Filter.Ous) }
-    if ($sn -and $Filter.Ix) {
-        $g = $Filter.Ix.BySerial[(ConvertTo-SerialKey $sn)]
-        if ($g -and "$($g.OU)".Trim()) { return (Test-OuInList "$($g.OU)" $Filter.Ous) }
+function Select-ListedStationRows($Ids, $Filter, $Into) {
+    # Adds to $Into the station rows that belong to the listed OUs. A device
+    # staged for a school, not handed out now and not handed out or checked
+    # in since: by that school's top-level OU, whatever Google says.
+    # Otherwise by its OU in the saved copy of Google's list; else by where
+    # the station last recorded it (its OU, or its school's OU); else by its
+    # staged school's top-level OU. A device none of these knows is listed
+    # (so a newly tagged one doesn't vanish); an asset ID with no device isn't.
+    # One loop for every row of the list: the lookups are made here rather
+    # than through a function each, and thousands of devices share a few
+    # dozen OUs, so each OU is checked against the picked ones once.
+    $byId = $script:AssignedById
+    $staged = $script:StagedByAsset
+    $useStaged = [bool]($staged -and $staged.Count -and ${function:Get-StagedSchool})
+    $issued = $script:IssuedByAsset
+    $places = $script:PlaceByAsset
+    $bySerial = if ($Filter.Ix) { $Filter.Ix.BySerial } else { $null }
+    $ous = $Filter.Ous
+    $memo = if ($null -ne $Filter.Memo) { $Filter.Memo } else { @{} }
+    foreach ($x in $Ids) {
+        $id = "$x"
+        $sn = if ($byId.ContainsKey($id)) { [string]$byId[$id] } else { '' }
+        $stTop = ''
+        if ($sn -and $useStaged -and $staged.ContainsKey($id)) {
+            $st = Find-School (Get-StagedSchool $id)
+            if ($st) { $stTop = "$($st.Top)".Trim() }
+        }
+        # The OU that decides, in that order; $null when none does.
+        $ou = $null
+        if ($stTop -and -not ($issued -and $issued.ContainsKey($id)) -and (Test-StagingCurrent $id)) { $ou = $stTop }
+        if ($null -eq $ou -and $sn -and $bySerial) {
+            $g = $bySerial[$sn.Trim().ToUpperInvariant()]
+            if ($g -and "$($g.OU)".Trim()) { $ou = "$($g.OU)" }
+        }
+        if ($null -eq $ou -and $places) {
+            $p = $places[$id]
+            if ($p) {
+                if ("$($p.OU)".Trim()) { $ou = "$($p.OU)" }
+                else { $s = Find-School "$($p.School)"; if ($s -and "$($s.Top)".Trim()) { $ou = "$($s.Top)" } }
+            }
+        }
+        if ($null -eq $ou -and $stTop) { $ou = $stTop }
+        if ($null -eq $ou) { $listed = [bool]$sn }
+        else {
+            $listed = $memo[$ou]
+            if ($null -eq $listed) { $listed = Test-OuInList $ou $ous; $memo[$ou] = $listed }
+        }
+        if ($listed) { $Into.Add($x) }
     }
-    $p = if ($script:PlaceByAsset) { $script:PlaceByAsset[$Id] } else { $null }
-    if ($p) {
-        if ("$($p.OU)".Trim()) { return (Test-OuInList "$($p.OU)" $Filter.Ous) }
-        $s = Find-School "$($p.School)"
-        if ($s -and "$($s.Top)".Trim()) { return (Test-OuInList "$($s.Top)" $Filter.Ous) }
-    }
-    if ($stTop) { return (Test-OuInList $stTop $Filter.Ous) }
-    return [bool]$sn
 }
 
 # ---------------------------------------------------------------- the list

@@ -164,8 +164,9 @@ function Invoke-TagScan([string]$serial) {
 
     Update-RowContent $assetId
     Update-NextPointer
-    # The new serial may change what the active filter matches.
-    if ($script:Filter -ne '') { Build-PoolView; Update-MatchLabel }
+    # The new serial may change what the active filter matches. Only this
+    # row changed, so Find's text for the others is kept (-KeepHay).
+    if ($script:Filter -ne '') { Build-PoolView -KeepHay; Update-MatchLabel }
     if ($script:ItemById.ContainsKey($assetId)) {
         $script:ItemById[$assetId].Selected = $true
         $script:ItemById[$assetId].EnsureVisible()
@@ -583,14 +584,14 @@ $btnVoid.Add_Click({
     $script:AssignedById.Remove($id)     | Out-Null
     $script:AssignedBySerial.Remove($sn) | Out-Null
     $script:AssignedAt.Remove($id)       | Out-Null
-    $inPool = @($script:Pool) -contains $id
+    $inPool = (Get-PoolIndex $id) -ge 0
     if ($inPool -and -not $script:Queue.Contains($id)) { $script:Queue.Insert(0, $id) }
     if ($script:LastAssetId -eq $id) { $script:LastAssetId = $null; $script:LastSerial = $null }
     $script:LastTaggedId     = $null
     $script:LastTaggedSerial = $null
     Update-RowContent $id
     Update-NextPointer
-    if ($script:Filter -ne '') { Build-PoolView; Update-MatchLabel }
+    if ($script:Filter -ne '') { Build-PoolView -KeepHay; Update-MatchLabel }
     Show-NextRow
     $where = if ($inPool) { 'returned to the front of the pool' } else { 'untagged (it is not one of this station''s IDs, so it is not reused)' }
     $label = if ($queued) { 'Its label was taken off the waiting Avery sheet.' } else { 'Destroy the printed label.' }

@@ -13,8 +13,8 @@ function Get-FunctionText([string]$Text, [string]$Name) {
     $d = 0; for ($i = $start; $i -lt $lines.Count; $i++) { $d += ([regex]::Matches($lines[$i], '\{')).Count; $d -= ([regex]::Matches($lines[$i], '\}')).Count
         if ($d -le 0 -and $i -gt $start) { return ($lines[$start..$i] -join "`n") } }
 }
-foreach ($fn in 'ConvertTo-CsvField', 'Get-CleanSerial', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling', 'Write-TextFileAtomic', 'Initialize-Students', 'Find-Student', 'Format-Student',
-                'Get-StudentDevices', 'Get-StudentSuggestions', 'Resolve-StudentText', 'Format-LocalTime', 'Get-DeviceHistory', 'Invoke-DeviceHandOut', 'Get-RosterSummary', 'Add-LogLines', 'Add-IssueRow', 'Resolve-Device', 'Get-IssuePlan', 'Invoke-Issue', 'Invoke-Return',
+foreach ($fn in 'ConvertTo-CsvField', 'Get-CleanSerial', 'Find-HashtableVersionField', 'Get-StoredKey', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolCount', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling', 'Write-TextFileAtomic', 'Initialize-Students', 'Find-Student', 'Format-Student',
+                'Get-TableVersion', 'Get-StudentDevices', 'Get-StudentSuggestions', 'Get-StudentNameForms', 'Resolve-StudentText', 'Read-TextFileAuto', 'Read-LogRows', 'Format-LocalTime', 'Get-DeviceHistory', 'Invoke-DeviceHandOut', 'Get-RosterSummary', 'Add-LogLines', 'Add-IssueRow', 'Resolve-Device', 'Get-IssuePlan', 'Invoke-Issue', 'Invoke-Return',
                 'Find-StudentColumns', 'Get-RowText', 'Get-RosterImportPlan', 'Save-Roster', 'Get-BackupFiles', 'Get-RecordHash', 'Invoke-PrintStudentLabel', 'Resolve-AppPath',
                 'Initialize-Conditions', 'Get-DeviceCondition', 'Test-SpareDevice', 'Format-DeviceCondition',
                 'Get-StudentInfo', 'ConvertTo-GradeKey', 'Initialize-Schools', 'Find-School', 'Format-OuName', 'Get-HandOutPlace', 'Test-OuUnder', 'Get-ReturnPlace',

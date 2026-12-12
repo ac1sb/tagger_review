@@ -160,7 +160,7 @@ function Invoke-LabelReplacement {
         $script:AssignedAt[$a]       = $now
         Update-RowContent $a
         Update-NextPointer
-        if ($script:Filter -ne '') { Build-PoolView; Update-MatchLabel }
+        if ($script:Filter -ne '') { Build-PoolView -KeepHay; Update-MatchLabel }
         Update-Counters
     }
     $script:ReprintBySerial[$s] = @{ AssetId = $a; At = $now }
@@ -185,11 +185,9 @@ function Find-TaggedAssetId([string]$AssetId) {
     # Typed IDs may differ in case from the pool's spelling.
     $a = "$AssetId".Trim()
     if ($a -eq '') { return '' }
-    # The table ignores case: a miss is a miss without looking at every key
-    # (the list asks for every row). A hit: the spelling the station stores.
-    if (-not $script:AssignedById.ContainsKey($a)) { return '' }
-    foreach ($k in $script:AssignedById.Keys) { if ($k -eq $a) { return [string]$k } }
-    return ''
+    # The table ignores case; Get-StoredKey gives the spelling it stores
+    # without walking every key.
+    return (Get-StoredKey $script:AssignedById $a 'AssignedById')
 }
 
 function Get-AssetIdMatch([string]$Value) {
@@ -202,10 +200,7 @@ function Get-AssetIdMatch([string]$Value) {
     if ($key) { return $key }
     $p = Get-PoolSpelling $v
     if ($p) { return $p }
-    if ($script:OldByAsset -and $script:OldByAsset.ContainsKey($v)) {
-        foreach ($k in $script:OldByAsset.Keys) { if ($k -eq $v) { return [string]$k } }
-    }
-    return ''
+    return (Get-StoredKey $script:OldByAsset $v 'OldByAsset')
 }
 
 function Get-ReassignPlan {
@@ -346,7 +341,7 @@ function Invoke-Reassign {
     $script:LastSerial  = $s
 
     Update-RowContent $a
-    if ($script:Filter -ne '') { Build-PoolView; Update-MatchLabel }
+    if ($script:Filter -ne '') { Build-PoolView -KeepHay; Update-MatchLabel }
     if ($queued -or ($printed -and (Test-ActiveIsAvery))) { Update-AveryUi }
     Update-Counters
 
@@ -414,7 +409,7 @@ function Invoke-Untag {
 
     Update-RowContent $a
     Update-NextPointer
-    if ($script:Filter -ne '') { Build-PoolView; Update-MatchLabel }
+    if ($script:Filter -ne '') { Build-PoolView -KeepHay; Update-MatchLabel }
     if ($queued) { Update-AveryUi }
     Update-Counters
     $q = if ($queued) { ' Its label was taken off the waiting Avery sheet.' } else { ' Destroy its label if one was printed.' }
@@ -481,7 +476,7 @@ function Initialize-Students {
     $script:FlaggedAssets = @{}
     $script:ReturnedAssets = @{}
     if ($script:IssuePath -and (Test-Path -LiteralPath $script:IssuePath)) {
-        foreach ($r in @(Import-Csv -LiteralPath $script:IssuePath)) {
+        foreach ($r in @(Read-LogRows $script:IssuePath)) {
             $a = "$($r.AssetID)"
             switch ("$($r.Action)") {
                 'Issued'   { $script:IssuedByAsset[$a] = @{ StudentId = "$($r.StudentID)"; Name = "$($r.StudentName)"; At = "$($r.TimestampUtc)" }; $script:FlaggedAssets.Remove($a) | Out-Null; $script:ReturnedAssets.Remove($a) | Out-Null }
@@ -504,9 +499,9 @@ function Find-Student([string]$Value) {
     # @{ Id; Name } for a student ID in the roster (spelled as the roster has
     # it), or $null.
     $v = "$Value".Trim()
-    if ($v -eq '' -or -not $script:Roster -or -not $script:Roster.ContainsKey($v)) { return $null }
-    foreach ($k in $script:Roster.Keys) { if ($k -eq $v) { return @{ Id = [string]$k; Name = [string]$script:Roster[$k] } } }
-    return $null
+    $k = Get-StoredKey $script:Roster $v 'Roster'
+    if (-not $k) { return $null }
+    return @{ Id = $k; Name = [string]$script:Roster[$k] }
 }
 
 function Test-StudentShape([string]$Value) {
@@ -567,7 +562,7 @@ function Get-DeviceHistory([string]$AssetId) {
     $list = New-Object System.Collections.ArrayList
     if (-not $script:IssuePath -or -not (Test-Path -LiteralPath $script:IssuePath)) { return @() }
     $open = $null
-    foreach ($r in @(Import-Csv -LiteralPath $script:IssuePath)) {
+    foreach ($r in @(Read-LogRows $script:IssuePath)) {
         if ("$($r.AssetID)" -ne "$AssetId") { continue }
         switch ("$($r.Action)") {
             'Issued' {
@@ -619,7 +614,18 @@ function Get-StudentSuggestions {
     # Suggestions match from the start, so each student is listed by first
     # name, by each later name ("Doe, Jane"), and by ID. -WithDevices: only
     # students who have a device checked out (for Check in).
+    # Kept until the roster (or, -WithDevices, who has a device) changes:
+    # every dialog with a student box asks for it when it opens.
     param([switch]$WithDevices)
+    $rv = Get-TableVersion $script:Roster
+    $iv = if ($WithDevices) { Get-TableVersion $script:IssuedByAsset } else { 0 }
+    $c = $script:SuggestionCache
+    $key = [bool]$WithDevices
+    if ($null -ne $rv -and $null -ne $iv -and $c -and $c.ContainsKey($key)) {
+        $e = $c[$key]
+        if ([object]::ReferenceEquals($e.Roster, $script:Roster) -and $e.RosterVersion -eq $rv -and
+            [object]::ReferenceEquals($e.Issued, $script:IssuedByAsset) -and $e.IssuedVersion -eq $iv) { return $e.List }
+    }
     $out = @{}
     if ($WithDevices) { foreach ($h in $script:IssuedByAsset.Values) { $out[[string]$h.StudentId] = $true } }
     $list = New-Object System.Collections.Generic.List[string]
@@ -628,14 +634,53 @@ function Get-StudentSuggestions {
         $name = [string]$script:Roster[$id]
         if ($name -eq '') { $list.Add("$id"); continue }
         $list.Add("$name ($id)")
-        $w = @($name -split '\s+' | Where-Object { $_ })
+        [string[]]$w = [regex]::Split($name.Trim(), '\s+')
         for ($k = 1; $k -lt $w.Count; $k++) {
-            $list.Add("$(($w[$k..($w.Count - 1)]) -join ' '), $(($w[0..($k - 1)]) -join ' ') ($id)")
+            $list.Add("$([string]::Join(' ', $w, $k, $w.Count - $k)), $([string]::Join(' ', $w, 0, $k)) ($id)")
         }
         $list.Add("$id  $name")
     }
     $list.Sort()
-    return $list.ToArray()
+    $arr = $list.ToArray()
+    if ($null -ne $rv -and $null -ne $iv) {
+        if (-not $script:SuggestionCache) { $script:SuggestionCache = @{} }
+        $script:SuggestionCache[$key] = @{ Roster = $script:Roster; RosterVersion = $rv; Issued = $script:IssuedByAsset; IssuedVersion = $iv; List = $arr }
+    }
+    return $arr
+}
+
+function Get-StudentNameForms {
+    <#
+        Every way Resolve-StudentText matches a typed name - 'jane ann doe',
+        'ann doe, jane', 'doe jane ann', ... - in lower case and sorted, each
+        with its student ID. Built once per roster, so typing a name looks up
+        a range of this list instead of working out every student's forms on
+        every keystroke. @{ Forms; Ids } (parallel arrays).
+    #>
+    $r = $script:Roster
+    $v = Get-TableVersion $r
+    $c = $script:NameForms
+    if ($c -and [object]::ReferenceEquals($c.Roster, $r) -and $c.Count -eq $r.Count -and $c.Version -eq $v) { return $c }
+    $forms = New-Object System.Collections.Generic.List[string]
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($id in $r.Keys) {
+        $name = ([string]$r[$id] -replace '\s+', ' ').ToLowerInvariant()
+        if ($name -eq '') { continue }
+        $sid = [string]$id
+        $forms.Add($name); $ids.Add($sid)
+        $w = $name.Split(' ')
+        for ($k = 1; $k -lt $w.Count; $k++) {
+            $tail = [string]::Join(' ', $w, $k, $w.Count - $k)
+            $head = [string]::Join(' ', $w, 0, $k)
+            $forms.Add("$tail, $head"); $ids.Add($sid)
+            $forms.Add("$tail $head"); $ids.Add($sid)
+        }
+    }
+    $fa = $forms.ToArray(); $ia = $ids.ToArray()
+    [Array]::Sort($fa, $ia, [StringComparer]::Ordinal)
+    $c = @{ Roster = $r; Count = $r.Count; Version = $v; Forms = $fa; Ids = $ia }
+    $script:NameForms = $c
+    return $c
 }
 
 function Resolve-StudentText([string]$Text) {
@@ -645,7 +690,8 @@ function Resolve-StudentText([string]$Text) {
     #   "jane d"                                      the start of one student's name
     # Returns @{ Student; Matches }: Student when exactly one fits, Matches when
     # several do. Text with a digit is never matched by name, so a serial or an
-    # asset tag can't be mistaken for one.
+    # asset tag can't be mistaken for one. Asked on every keystroke in the
+    # student boxes, so names are looked up in Get-StudentNameForms.
     $r = @{ Student = $null; Matches = @() }
     $t = "$Text".Trim()
     if ($t -eq '' -or -not $script:Roster -or $script:Roster.Count -eq 0) { return $r }
@@ -655,23 +701,63 @@ function Resolve-StudentText([string]$Text) {
     if ($m.Success) { $r.Student = Find-Student $m.Groups[1].Value; if ($r.Student) { return $r } }
     if ($t -match '\d' -or $t.Length -lt 2) { return $r }
     $q = ($t -replace '\s+', ' ').ToLowerInvariant()
-    $exact = @(); $hits = @()
-    foreach ($id in $script:Roster.Keys) {
-        $name = ([string]$script:Roster[$id] -replace '\s+', ' ').ToLowerInvariant()
-        if ($name -eq '') { continue }
-        $w = @($name -split ' ')
-        $forms = @($name) + @(for ($k = 1; $k -lt $w.Count; $k++) { "$(($w[$k..($w.Count - 1)]) -join ' '), $(($w[0..($k - 1)]) -join ' ')"; "$(($w[$k..($w.Count - 1)]) -join ' ') $(($w[0..($k - 1)]) -join ' ')" })
-        if ($forms -contains $q) { $exact += $id }
-        if (@($forms | Where-Object { $_.StartsWith($q) }).Count) { $hits += $id }
+    $ix = Get-StudentNameForms
+    $fa = $ix.Forms; $ia = $ix.Ids
+    # The first form at or after q; every form starting with q follows it.
+    $lo = 0; $hi = $fa.Length
+    while ($lo -lt $hi) {
+        $mid = ($lo + $hi) -shr 1
+        if ([string]::CompareOrdinal($fa[$mid], $q) -lt 0) { $lo = $mid + 1 } else { $hi = $mid }
     }
-    $pick = @(if ($exact.Count -eq 1) { $exact } else { $hits })
+    $exact = New-Object System.Collections.Generic.List[string]; $hits = New-Object System.Collections.Generic.List[string]
+    $inExact = @{}; $inHits = @{}
+    for ($i = $lo; $i -lt $fa.Length -and $fa[$i].StartsWith($q, [System.StringComparison]::Ordinal); $i++) {
+        $id = $ia[$i]
+        if ($fa[$i].Length -eq $q.Length -and -not $inExact.ContainsKey($id)) { $inExact[$id] = $true; $exact.Add($id) }
+        if (-not $inHits.ContainsKey($id)) { $inHits[$id] = $true; $hits.Add($id) }
+    }
+    # Assigned, not taken from an if: an if would unroll a one-ID list into a
+    # bare string, and $pick[0] would then be its first character.
+    $pick = $hits
+    if ($exact.Count -eq 1) { $pick = $exact }
     if ($pick.Count -eq 1) { $r.Student = Find-Student $pick[0] }
-    elseif ($pick.Count -gt 1) { $r.Matches = @($pick | ForEach-Object { @{ Id = [string]$_; Name = [string]$script:Roster[$_] } } | Sort-Object { $_.Name }) }
+    elseif ($pick.Count -gt 1) {
+        $r.Matches = @(@(foreach ($id in $pick) { @{ Id = $id; Name = [string]$script:Roster[$id] } }) | Sort-Object { $_.Name }, { $_.Id })
+    }
     return $r
 }
 
 function Get-StudentDevices([string]$StudentId) {
-    return @($script:IssuedByAsset.Keys | Where-Object { $script:IssuedByAsset[$_].StudentId -eq $StudentId } | Sort-Object)
+    # The asset IDs handed out to a student, sorted. Asked on every hand-out
+    # and check-in, right after IssuedByAsset changes: the first ask since a
+    # change walks the table in a plain loop. A second ask with no change
+    # between (an old-list import asks once per row) builds an index of it by
+    # student, used until IssuedByAsset changes.
+    $t = $script:IssuedByAsset
+    if (-not $t -or $t.Count -eq 0) { return @() }
+    $v = Get-TableVersion $t
+    $c = $script:StudentDevicesIndex
+    if ($null -eq $v -or -not $c -or -not [object]::ReferenceEquals($c.Table, $t) -or $c.Version -ne $v) {
+        if ($null -ne $v) { $script:StudentDevicesIndex = @{ Table = $t; Version = $v; Index = $null } }
+        $ids = [System.Collections.Generic.List[object]]::new()
+        foreach ($a in $t.Keys) { if ($t[$a].StudentId -eq $StudentId) { $ids.Add($a) } }
+        return @($ids | Sort-Object)
+    }
+    if ($null -eq $c.Index) {
+        $ix = @{}
+        foreach ($a in $t.Keys) {
+            $sid = $t[$a].StudentId
+            if ($null -eq $sid) { continue }
+            $sid = "$sid"
+            $l = $ix[$sid]
+            if ($null -eq $l) { $l = [System.Collections.Generic.List[object]]::new(); $ix[$sid] = $l }
+            $l.Add($a)
+        }
+        $c.Index = $ix
+    }
+    $ids = $c.Index["$StudentId"]
+    if (-not $ids) { return @() }
+    return @($ids | Sort-Object)
 }
 
 function Get-RosterSummary {
@@ -1247,6 +1333,7 @@ function Get-DeviceCondition([string]$AssetId) {
     # The Broken / Decommissioned entry for the device on this asset ID, or
     # $null when it is in service. Tied to the serial too, so an asset ID that
     # is later reassigned to another device does not carry it across.
+    # Get-DeviceServiceCounts applies the same rule inline: change both together.
     if (-not $script:ConditionByAsset -or -not $script:ConditionByAsset.ContainsKey("$AssetId")) { return $null }
     $c = $script:ConditionByAsset["$AssetId"]
     $now = if ($script:AssignedById.ContainsKey("$AssetId")) { [string]$script:AssignedById["$AssetId"] } else { '' }
@@ -1257,9 +1344,53 @@ function Get-DeviceCondition([string]$AssetId) {
 function Test-SpareDevice([string]$AssetId) {
     # Back from a student, in service, and not handed out again.
     # A device in a cart is the cart's, not a spare.
+    # Get-DeviceServiceCounts counts by the same rule, and Update-RowItem
+    # (10-MainWindow.ps1) shows it: change them together.
     return ($script:ReturnedAssets -and $script:ReturnedAssets.ContainsKey("$AssetId") -and
             -not $script:IssuedByAsset.ContainsKey("$AssetId") -and -not (Get-DeviceCondition $AssetId) -and
             -not ($script:CartByAsset -and $script:CartByAsset.ContainsKey("$AssetId")))
+}
+
+function Get-DeviceServiceCounts {
+    <#
+        How many tagged devices are spares, not collected, and out of service
+        (broken or decommissioned): @{ Spare; NotCollected; Out }. The counter
+        line asks after every scan, so this walks only the devices that can
+        count - those with a condition entry, and those checked in - instead
+        of calling Get-DeviceCondition and Test-SpareDevice for every tagged
+        device. Same rules as those two.
+    #>
+    # Get-DeviceCondition's rule is inlined (a function call per device
+    # costs more than the rest of the loop): a condition entry counts only
+    # while its serial, if it names one, is still the device's.
+    $spare = 0; $unc = 0; $out = 0
+    $tagged = $script:AssignedById
+    $cond = $script:ConditionByAsset
+    if ($cond -and $cond.Count) {
+        foreach ($k in $cond.Keys) {
+            if (-not $tagged.ContainsKey($k)) { continue }
+            $c = $cond[$k]; $now = [string]$tagged[$k]
+            if ($c.Serial -and $now -and $c.Serial -ne $now) { continue }
+            if ($c.Status -eq 'NotCollected') { $unc++ } else { $out++ }
+        }
+    }
+    $ret = $script:ReturnedAssets
+    if ($ret -and $ret.Count) {
+        $iss = $script:IssuedByAsset; $cart = $script:CartByAsset
+        $hasCond = [bool]($cond -and $cond.Count); $hasCart = [bool]($cart -and $cart.Count)
+        foreach ($k in $ret.Keys) {
+            if (-not $tagged.ContainsKey($k)) { continue }
+            if ($iss -and $iss.ContainsKey($k)) { continue }
+            if ($hasCart -and $cart.ContainsKey($k)) { continue }
+            if ($hasCond -and $cond.ContainsKey($k)) {
+                $c = $cond[$k]; $now = [string]$tagged[$k]
+                if (-not ($c.Serial -and $now -and $c.Serial -ne $now)) { continue }
+            }
+            $spare++
+        }
+    }
+    $r = @{ Spare = $spare; NotCollected = $unc; Out = $out }
+    return $r
 }
 
 function Get-ConditionLabel([string]$Status) {
@@ -1400,7 +1531,7 @@ function Get-ReturnUndo([string]$AssetId) {
     $sn = [string]$script:AssignedById[$a]
     $lastIss = $null
     if ($script:IssuePath -and (Test-Path -LiteralPath $script:IssuePath)) {
-        foreach ($r in @(Import-Csv -LiteralPath $script:IssuePath)) { if ("$($r.AssetID)" -eq $a) { $lastIss = $r } }
+        foreach ($r in @(Read-LogRows $script:IssuePath)) { if ("$($r.AssetID)" -eq $a) { $lastIss = $r } }
     }
     $lastCond = $null; $prevCond = $null
     if ($script:ConditionPath -and (Test-Path -LiteralPath $script:ConditionPath)) {
@@ -1524,7 +1655,7 @@ function Get-HandOutUndo([string]$AssetId) {
     $h = $script:IssuedByAsset[$a]
     $u = @{ AssetId = $a; Serial = [string]$script:AssignedById[$a]; StudentId = [string]$h.StudentId; Name = [string]$h.Name
             At = [string]$h.At; Swapped = @(); From = $null; Why = '' }
-    $rows = @(if ($script:IssuePath -and (Test-Path -LiteralPath $script:IssuePath)) { Import-Csv -LiteralPath $script:IssuePath })
+    $rows = @(Read-LogRows $script:IssuePath)
     # The Issued row that gave it to them, and the row before it for this device.
     $iA = -1; $prevA = $null
     for ($i = 0; $i -lt $rows.Count; $i++) {
@@ -1602,7 +1733,7 @@ function Get-TodayHandOuts {
     $styles = [System.Globalization.DateTimeStyles]::AssumeUniversal -bor [System.Globalization.DateTimeStyles]::AdjustToUniversal
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $open = @{}; $replaced = @{}; $n = 0
-    foreach ($r in @(Import-Csv -LiteralPath $script:IssuePath)) {
+    foreach ($r in @(Read-LogRows $script:IssuePath)) {
         $a = "$($r.AssetID)"; $sid = "$($r.StudentID)"; $note = "$($r.Notes)"
         $t = [DateTime]::MinValue
         $ok = [DateTime]::TryParse("$($r.TimestampUtc)", $inv, $styles, [ref]$t)

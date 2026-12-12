@@ -960,13 +960,14 @@ function Invoke-OldLink {
     $a = $AssetId
     $p = Get-PoolSpelling $a
     if ($p) { $a = $p }
-    elseif ($script:OldByAsset -and $script:OldByAsset.ContainsKey($a)) { foreach ($k in $script:OldByAsset.Keys) { if ($k -eq $a) { $a = [string]$k; break } } }
+    elseif ($o = Get-StoredKey $script:OldByAsset $a 'OldByAsset') { $a = $o }
     Add-AssignmentRow $a $Serial 'Assigned' "old list: $How"
     if ($script:Queue.Contains($a)) { $script:Queue.Remove($a) }
     $script:AssignedById[$a]          = $Serial
     $script:AssignedBySerial[$Serial] = $a
     $script:AssignedAt[$a]            = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
-    if ($script:ItemById.ContainsKey($a) -and $script:Filter -eq '') { Update-RowContent $a } else { Build-PoolView; Update-MatchLabel }
+    Update-RowContent $a
+    if (-not $script:ItemById.ContainsKey($a) -or $script:Filter -ne '') { Build-PoolView -KeepHay; Update-MatchLabel }
     Update-NextPointer
     Update-Counters
     if ($script:ItemById.ContainsKey($a)) {

@@ -8,7 +8,10 @@
 #   - numbers Excel shows with leading zeros keep them;
 #   - the pool lookup finds IDs whatever their case and follows a new pool;
 #   - the low-severity fixes: Void replay, short timestamps, culture-proof
-#     timestamps, and station.alive for records in a synced folder.
+#     timestamps, and station.alive for records in a synced folder;
+#   - the speed-ups give the same answers as before: stored key spellings,
+#     a student's devices, the service counts, the hand-out log read in
+#     parts, and name matching.
 # Real station functions with the window stubbed out, in a temporary folder.
 $ErrorActionPreference = 'Stop'
 $App = if ($env:ASSET_TAGGER_TEST_APP) { $env:ASSET_TAGGER_TEST_APP } else { Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
@@ -21,7 +24,10 @@ function Get-FunctionText([string]$Text, [string]$Name) {
     $d = 0; for ($i = $start; $i -lt $lines.Count; $i++) { $d += ([regex]::Matches($lines[$i], '\{')).Count; $d -= ([regex]::Matches($lines[$i], '\}')).Count
         if ($d -le 0 -and $i -gt $start) { return ($lines[$start..$i] -join "`n") } }
 }
-foreach ($fn in 'ConvertTo-CsvField', 'Format-AssignmentRow', 'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling',
+foreach ($fn in 'ConvertTo-CsvField', 'Format-AssignmentRow', 'Find-HashtableVersionField', 'Get-TableVersion', 'Get-StoredKey',
+                'Find-TaggedAssetId', 'Get-AssetIdMatch', 'Get-PoolCount', 'Get-PoolLookup', 'Get-PoolIndex', 'Get-PoolSpelling',
+                'Get-StudentDevices', 'Get-DeviceCondition', 'Test-SpareDevice', 'Test-NotCollected', 'Get-DeviceServiceCounts', 'Read-LogRows',
+                'Find-Student', 'Get-StudentNameForms', 'Resolve-StudentText',
                 'Write-TextFileAtomic', 'Read-TextFileAuto', 'Read-CsvRecords', 'Read-TabularFile', 'Format-CellValue', 'Get-AveryQueuedItem',
                 'Remove-AveryQueuedLabel', 'Invoke-Untag', 'Initialize-Data', 'Get-CleanSerial', 'Get-ReplacementPlan',
                 'Get-StationAlivePath', 'Write-StationAlive', 'Get-OtherStationAlive', 'Clear-StationAlive') {
@@ -182,10 +188,61 @@ try {
     Check 'a fresh station.alive from another PC is seen' ((Get-OtherStationAlive) -match '^OTHER-PC ')
     [IO.File]::WriteAllText($alive, "OTHER-PC|someone|$([DateTime]::UtcNow.AddMinutes(-10).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture))")
     Check '  a stale one is not'                          ((Get-OtherStationAlive) -eq '')
+    [IO.File]::WriteAllText($alive, "OTHER-PC|someone|$([DateTime]::UtcNow.AddHours(2).ToString('yyyy-MM-ddTHH:mm:ssZ', [Globalization.CultureInfo]::InvariantCulture))")
+    Check '  nor one stamped hours ahead (a wrong clock)' ((Get-OtherStationAlive) -eq '')
     Write-StationAlive
     Check '  this PC''s own is not'                       ((Get-OtherStationAlive) -eq '' -and ([IO.File]::ReadAllText($alive)) -like "$env:COMPUTERNAME|*")
     Clear-StationAlive
     Check '  and it is removed on close'                  (-not (Test-Path -LiteralPath $alive))
+
+    Write-Host "`n--- 7. the speed-ups give the same answers ---"
+    # Stored spellings: the first lookup after a change walks the keys, the
+    # next builds the map; both follow the table as it changes.
+    $script:AssignedById = @{ 'SV-01' = 'S1'; 'SV-02' = 'S2' }; $script:StoredKeyMaps = @{}
+    Check 'a typed ID gets the stored spelling'          ((Find-TaggedAssetId 'sv-01') -ceq 'SV-01' -and (Find-TaggedAssetId ' sv-02 ') -ceq 'SV-02')
+    Check '  and a miss is empty'                        ((Find-TaggedAssetId 'SV-09') -eq '' -and (Find-TaggedAssetId '') -eq '')
+    $script:AssignedById.Remove('SV-01'); $script:AssignedById['sv-01'] = 'S3'
+    Check '  a re-added ID is spelled as it is now'      ((Find-TaggedAssetId 'SV-01') -ceq 'sv-01' -and (Find-TaggedAssetId 'SV-01') -ceq 'sv-01')
+    $script:AssignedById = @{ 'X-1' = 'S9' }
+    Check '  a new table is followed'                    ((Find-TaggedAssetId 'x-1') -ceq 'X-1' -and (Find-TaggedAssetId 'sv-02') -eq '')
+    # A student's devices, from a walk and then from the index.
+    $script:IssuedByAsset = @{ 'B-2' = @{ StudentId = '100' }; 'a-1' = @{ StudentId = '100' }; 'C-3' = @{ StudentId = '200' }; 'D-4' = @{ StudentId = $null } }
+    $script:StudentDevicesIndex = $null
+    $d1 = @(Get-StudentDevices '100'); $d2 = @(Get-StudentDevices '100')
+    Check "a student's devices, sorted, asked twice"    (($d1 -join ',') -eq 'a-1,B-2' -and ($d2 -join ',') -eq 'a-1,B-2') "$($d1 -join ',') / $($d2 -join ',')"
+    $script:IssuedByAsset.Remove('B-2'); $script:IssuedByAsset['E-5'] = @{ StudentId = '100' }
+    Check '  and after a check-in and a hand-out'        ((@(Get-StudentDevices '100') -join ',') -eq 'a-1,E-5' -and (@(Get-StudentDevices '100') -join ',') -eq 'a-1,E-5')
+    Check '  no student ID finds nothing'                (@(Get-StudentDevices '').Count -eq 0 -and @(Get-StudentDevices '').Count -eq 0 -and @(Get-StudentDevices '999').Count -eq 0)
+    # The counter line's counts, against the per-device rules.
+    $script:AssignedById = @{}; foreach ($i in 1..12) { $script:AssignedById["T-$i"] = "SN$i" }
+    $script:ConditionByAsset = @{ 'T-1' = @{ Status = 'Broken'; Serial = 'SN1' }; 'T-2' = @{ Status = 'NotCollected'; Serial = '' }; 'T-3' = @{ Status = 'Broken'; Serial = 'MOVED' }
+                                  'T-4' = @{ Status = 'Decommissioned'; Serial = 'SN4' }; 'GONE' = @{ Status = 'Broken'; Serial = '' } }
+    $script:ReturnedAssets = @{ 'T-3' = $true; 'T-4' = $true; 'T-5' = $true; 'T-6' = $true; 'T-7' = $true; 'GONE-2' = $true }
+    $script:IssuedByAsset = @{ 'T-6' = @{ StudentId = '1' } }; $script:CartByAsset = @{ 'T-7' = 'C1' }
+    $sc = Get-DeviceServiceCounts
+    $k = @($script:AssignedById.Keys)
+    $want = @{ Spare = @($k | Where-Object { Test-SpareDevice $_ }).Count; NotCollected = @($k | Where-Object { Test-NotCollected $_ }).Count
+               Out = @($k | Where-Object { (Get-DeviceCondition $_) -and -not (Test-NotCollected $_) }).Count }
+    Check 'spares, not collected and out of service'     ($sc.Spare -eq $want.Spare -and $sc.NotCollected -eq $want.NotCollected -and $sc.Out -eq $want.Out -and $sc.Spare -eq 2) "got $($sc.Spare)/$($sc.NotCollected)/$($sc.Out), want $($want.Spare)/$($want.NotCollected)/$($want.Out)"
+    # The hand-out log, read in parts as it grows, against Import-Csv.
+    $log = Join-Path $Tmp 'issues.csv'
+    [IO.File]::WriteAllText($log, "AssetID,Serial,StudentID,StudentName,Action,TimestampUtc,Operator,Notes`r`nA1,S1,100,""Doe, Jane"",Issued,2026-01-01T10:00:00Z,op,`r`n", (New-Object Text.UTF8Encoding($true)))
+    $same = { $a = @(Read-LogRows $log); $b = @(Import-Csv -LiteralPath $log -Encoding UTF8); ($a.Count -eq $b.Count) -and (($a | ConvertTo-Csv -NoTypeInformation) -join '|') -eq (($b | ConvertTo-Csv -NoTypeInformation) -join '|') }
+    Check 'the hand-out log reads as Import-Csv reads it' (& $same)
+    [IO.File]::AppendAllText($log, "A1,S1,100,""Doe, Jane"",Returned,2026-01-02T10:00:00Z,op,""EXCEPTION: cracked`r`nand bent""`r`nA2,S2,101,Zo$([char]0xEB),Issued,2026-01-02T11:00:00Z,op,`r`n", (New-Object Text.UTF8Encoding($false)))
+    Check '  after rows are added (a note on two lines)' ((& $same) -and @(Read-LogRows $log).Count -eq 3)
+    [IO.File]::WriteAllText($log, "AssetID,Serial,StudentID,StudentName,Action,TimestampUtc,Operator,Notes`r`nB1,S9,102,Max,Issued,2026-01-03T10:00:00Z,op,`r`n", (New-Object Text.UTF8Encoding($true)))
+    Check '  and after it is replaced (a restore)'       ((& $same) -and (@(Read-LogRows $log))[0].AssetID -eq 'B1')
+    # Name matching: one exact name wins over names it starts.
+    $script:Roster = @{ '100' = 'Jane Doe'; '101' = 'Jane Doering'; '102' = 'Sam Lee' }; $script:NameForms = $null
+    $r = Resolve-StudentText 'jane doe'
+    Check 'an exact name among longer ones picks it'     ($r.Student -and $r.Student.Id -eq '100') "$($r.Student.Id)"
+    $r = Resolve-StudentText 'jane'
+    Check '  a start shared by two lists both'           (-not $r.Student -and (@($r.Matches | ForEach-Object { $_.Id }) -join ',') -eq '100,101')
+    $r = Resolve-StudentText 'lee, sam'
+    Check '  "last, first" finds one'                    ($r.Student -and $r.Student.Id -eq '102')
+    $script:Roster['103'] = 'Ann Lee'
+    Check '  and a student added to the roster is found' ((Resolve-StudentText 'ann').Student.Id -eq '103')
 }
 finally {
     Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue

@@ -8,6 +8,7 @@ Reviewed: commit `ea4c071` ("Add files via upload"), 99 files, about 33.5k lines
 - **Pattern searches only:** the rest of the UI modules (`09`–`13`, `15`, `16`, `18`–`22`), `03-OldList`, the Avery designer and the label preview. These got searches for specific risky patterns, not a line-by-line read.
 - **Documentation:** the station's `README.md` (all 2,263 lines) and the first part of the enroll-stick README. Findings were checked against what the README says the app should do. Where the README already documents a behaviour as intended, the finding was downgraded or reworded. Where the README makes a promise the code doesn't keep, that is noted. `Help.html` was not read.
 - **Tests:** the enroll-stick Python tests pass (`pytest`: 60 passed). The PowerShell suites (`tests/Run-Tests.ps1`) need Windows, WinForms and b-PAC, so they were **not run**. Every PowerShell finding below comes from reading the code. The fixes since then were checked by running the logic parts of the regression tests (`AveryQueueTest`, `SerialPrefixTest`, `RecordSafetyTest`, and the non-UI parts of `StudentTest` and `AssetTagTest`) under PowerShell 7 on Linux. The UI suites and anything that needs WinForms, Excel or a printer still need a Windows run.
+- **Final pass:** every change made since the first review was re-read. So were the paths that run after every scan, for every row of the list, or on every keystroke: list building, the counter line, the student box, and the reads of `issues.csv`. Each speed-up was compared with the old code on a 10,000-device data set (see Speed). That pass found #20 and #21.
 
 Overall the code is careful. It is defensive and well commented, and the main design is sound: an append-only log that is replayed at startup, printing before recording, a lock for a single station, a test sandbox, and PKCE + DPAPI for Google sign-in. Most findings are edge cases in error paths, where the in-memory state, the log and the physical labels can drift apart.
 
@@ -93,7 +94,7 @@ The station's own files are written with a BOM, so they read back correctly. Exp
 
 **10. The station lock doesn't work across PCs on a synced folder.**
 `08-WindowBase.ps1`, `Lock-Station`; README "Safeguards".
-**Status: fixed as far as a synced folder allows.** The README limits the lock claim to SMB shares and says to keep `data\` out of synced folders. At start-up a **RECORDS IN A SYNCED FOLDER** banner warns when `data\` is in Google Drive, OneDrive or Dropbox (`Get-SyncedFolderName`). In that case the station also keeps `data\station.alive` (PC, user, UTC time; rewritten every minute, removed on close), and `Lock-Station` refuses to start when another PC's file is under 3 minutes old. This only works once the sync app has copied the file across, so two PCs opened within a minute of each other can still both start.
+**Status: fixed as far as a synced folder allows.** The README limits the lock claim to SMB shares and says to keep `data\` out of synced folders. At start-up a **RECORDS IN A SYNCED FOLDER** banner warns when `data\` is in Google Drive, OneDrive or Dropbox (`Get-SyncedFolderName`). In that case the station also keeps `data\station.alive` (PC, user, UTC time; rewritten every minute, removed on close), and `Lock-Station` refuses to start when another PC's file is under 3 minutes old. This only works once the sync app has copied the file across, so two PCs opened within a minute of each other can still both start. A file stamped more than 3 minutes in the future (a PC with a wrong clock) counts as stale, so a crash on that PC can't keep the others out for hours, and the refusal says to try again in 3 minutes if the station isn't really open there.
 The README and the code comment both say a second copy "on another PC pointed at the same folder" is refused. That holds for an SMB share, but **not** for Google Drive, OneDrive or Dropbox: sync clients don't carry over open file handles. Two PCs whose `data\` lives in a synced folder can both start, hand out the same asset IDs, and make the sync client create conflicting copies of `assignments.csv`.
 This is Low, not Medium, because the README's setup keeps `data\` on local disk and only the *backups* go to Drive. It only bites if someone puts the whole station folder in Drive to share it between PCs, which the "another PC" wording invites.
 *Fix:* say in the README and Help that the records must be on local disk or an SMB share, never a synced folder. Also warn at startup if `AssignPath` is inside My Drive or OneDrive; the path checks in `Get-SyncClientProblem` already do this matching.
@@ -143,6 +144,14 @@ In `code.py`, `main()` calls `keys.kbd.release_all()` in the `except`. If that a
 
 ---
 
+### Found in the final review
+
+**20. Clearing Find could show a row as it was before a hand-out.** The list keeps two copies of each row it has built, one for the list with Find text and one without, so Find and clearing it don't rebuild everything. `Update-RowContent` updated only one of them. Hand out or check in a device while Find had text (or after using Find), then clear Find: the other copy came back with the old status and colour. `issues.csv` isn't one of the files whose change makes the list rebuild, so nothing else caught it. The blue next-device row had the same problem.
+**Status: fixed.** `Get-RowItems` returns every copy of a row; `Update-RowContent` and the pointer updates change them all. `tests/ui/TagNew.ps1` checks both copies (Windows only).
+
+**21. A wrong clock could keep the other PCs out after a crash** (`station.alive`, see #10). A PC whose clock ran ahead wrote heartbeats stamped in the future; if the station crashed there, the file looked fresh until the other PCs' clocks caught up.
+**Status: fixed** (see #10). Covered by `RecordSafetyTest.ps1`.
+
 ## Where the README and the code disagree
 
 **Status: fixed in the README**, apart from the last point (the operator/developer split), which is a bigger job. The README also now covers the new behaviour: the Avery queue file, the synced-folder warning, encodings and Excel leading zeros, and the start-up error box.
@@ -159,23 +168,40 @@ Found while reading the README against the code. None of these is a bug in the c
 
 ## Speed
 
-Measured with a 10,000-ID pool (PowerShell 7 on Linux; Windows PowerShell 5.1 is slower, so the gains there are larger):
+Measured with a 10,000-ID pool, 6,000 tagged, 3,500 out with students, 2,000 waiting on the old list and a 5,000-student roster (PowerShell 7 on Linux, same data before and after; Windows PowerShell 5.1 is slower, so the gains there are larger). "Before" is the code as uploaded, except the first three rows, which compare with the first round of fixes.
 
 | What | Before | After |
 |---|---|---|
-| Is a scanned value one of the pool's IDs? (`Get-AssetIdMatch`, every scan) | ~7 ms, a walk over every ID | ~1 ms, one lookup |
-| Counter line after every scan (`Update-Counters`) | ~49 ms, pipeline over the pool | ~9 ms, plain loop |
+| Is a scanned value one of the pool's IDs? (`Get-AssetIdMatch`, every scan) | ~7 ms, a walk over every ID | under 1 ms |
 | Loading the pool at start-up (`Initialize-Data`) | ~180 ms | ~40 ms |
+| A tagged ID's stored spelling (`Find-TaggedAssetId`) | 0.5-2 ms, a walk over every key | 0.15-0.7 ms |
+| Counter line after a scan or hand-out (`Update-Counters`) | 160-220 ms | ~15 ms |
+| Typing a name in a student box (`Resolve-StudentText`, per keystroke) | ~240 ms | 5-7 ms |
+| Opening a student box (`Get-StudentSuggestions`) | ~260 ms | ~15 ms (kept until the roster changes) |
+| A student's devices (`Get-StudentDevices`, every hand-out and check-in) | 14-43 ms | 0.6-2 ms |
+| Reading `issues.csv` again (right-click, banner, Live hand-outs, history), 20,000 rows | ~200 ms every time | ~10 ms (only new rows are parsed) |
+| Building the list, 10,000 rows | 1.5 s | 0.8-0.95 s |
+| Showing it again (`Build-PoolView -Reuse`, Find cleared, leaving Manage) | 150 ms | 8 ms |
+| Each Find keystroke (two rebuilds) | 250 ms | 22 ms |
+| A scan while Find has text | 940 ms | 70 ms |
+| Which devices to list (`Get-ListIds`), Hand out / Check in with OUs picked | 830-910 ms | 110-125 ms |
+| `Get-ListIds`, Tag devices with a saved Google list | 61 ms | 11 ms |
 
 **Done:**
-- A pool index (`Get-PoolLookup` / `Get-PoolIndex` / `Get-PoolSpelling` in `02-Records.ps1`), rebuilt whenever `$script:Pool` is replaced. It replaces the linear scans and `$script:Pool | Where-Object` in `Get-AssetIdMatch`, `Get-ReplacementPlan`, `Get-ReassignPlan`, `Invoke-LabelReplacement`, the old-list link (`12-Scanning.ps1`) and the old-list import plan (`03-OldList.ps1`). That plan called `Get-AssetIdMatch` once per row, so importing N rows against a pool of M IDs was N x M.
+- A pool index (`Get-PoolLookup` / `Get-PoolIndex` / `Get-PoolSpelling` in `02-Records.ps1`), rebuilt whenever `$script:Pool` is replaced. It replaces the linear scans and `$script:Pool | Where-Object` in `Get-AssetIdMatch`, `Get-ReplacementPlan`, `Get-ReassignPlan`, `Invoke-LabelReplacement`, Void last, the old-list link (`12-Scanning.ps1`) and the old-list import plan (`03-OldList.ps1`). That plan called `Get-AssetIdMatch` once per row, so importing N rows against a pool of M IDs was N x M.
 - `Invoke-Untag` called `[Array]::IndexOf` on the pool once per queued ID (quadratic). It now uses the index.
-- `$script:OldByAsset.Keys | Where-Object` is replaced by `ContainsKey` in the Google sync check and the old-list link.
+- **Stored key spellings** (`Get-StoredKey`): `Find-TaggedAssetId`, `Get-AssetIdMatch`, `Find-Student` and the old-list link no longer walk every key of a table to find how it spells a typed ID. A map of the keys is kept until the table changes. A Hashtable counts its own changes in a private field (`Get-TableVersion`), which is what tells the map apart from a stale one. The first lookup after a change still walks, as before, so a scan (change, then one lookup) never costs more than it did. If the field can't be read, every lookup walks as before.
+- **The counter line**: spares, not collected and out of service come from `Get-DeviceServiceCounts`, which looks only at devices with a condition entry or a check-in instead of calling two functions for every tagged device. The pool's tagged count is kept until the pairings change, and the old-list waiting count is a plain loop. The report's cards use the same counts.
+- **The student box**: every way a name can be typed is worked out once per roster (`Get-StudentNameForms`, sorted), and each keystroke binary-searches it. The suggestion list is kept until the roster (or who has a device) changes.
+- **`issues.csv`**: read through `Read-LogRows`, which keeps the rows already parsed and parses only those added since. They are used only while the file still starts with exactly the bytes they came from (a hash), so a log restored from a backup or edited by hand is read afresh. A row still being written is read each time, never kept.
+- **The list**:
+  - `Get-ListIds` uses plain loops. The OU filter runs as one loop (`Select-ListedStationRows`, replacing `Test-StationRowListed`), checking each OU against the picked ones only once.
+  - `Build-PoolView` tests Find text inline.
+  - It makes each row in one call and fills new rows without looking them up again.
+  - After a scan, reassign, untag, Void last, old-list link or label replacement while Find has text, `Build-PoolView -KeepHay` keeps the text Find searches for every row the change didn't touch. That rebuild used to work out the text for all 10,000 rows again.
+  - `Update-RowContent` and `Get-RowHay` skip the condition, spare and Google-row calls for rows those can't apply to.
 
-**Still worth a look:**
-- `Find-TaggedAssetId` walks every key on a hit to get the stored spelling. It's cheap on a miss, and hits are rare in bulk loops, but a spelling map kept next to `AssignedById` would make it constant.
-- `Update-Counters` also calls `Get-DeviceCondition` and `Test-SpareDevice` for every tagged device after every scan. Keeping the spare/out-of-service counts up to date as they change would avoid that.
-- `Get-ListIds` in Tag mode filters the pool through a pipeline on every full list rebuild.
+The regression tests' function lists include the new helpers, and `RecordSafetyTest.ps1` section 7 checks that each speed-up gives the old answers (59 pass). Each change was also compared with the old code on the test data above: every list row's cells, colours and font in all three modes (36,009 rows), `Get-ListIds` in every mode, 425 name queries, the suggestion lists and the counts. All are identical.
 
 ## Improvements
 

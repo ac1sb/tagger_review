@@ -58,9 +58,14 @@ Build-PoolView
 $all0 = $lvPool.Items.Count; $ids0 = @($script:ItemById.Keys)
 Set-Filter $ids0[0]
 $hidden = @($ids0 | Where-Object { -not $script:ItemById.ContainsKey($_) })[0]
-$it = Find-CachedRow $hidden
+$it = @(Get-RowItems $hidden)[0]
 $it.SubItems[5].Text = 'stale'; Update-RowContent $hidden
 XCheck 'Find: a row it hides is kept current' ($it -and $it.SubItems[5].Text -ne 'stale')
+# A row Find shows has two copies (with and without Find text): both change.
+$copies = @(Get-RowItems $ids0[0])
+foreach ($c in $copies) { $c.SubItems[5].Text = 'stale' }
+Update-RowContent $ids0[0]
+XCheck 'Find: both copies of a row it shows are kept current' ($copies.Count -eq 2 -and -not @($copies | Where-Object { $_.SubItems[5].Text -eq 'stale' }).Count) "$($copies.Count) copies"
 $b0 = $script:PoolBuilds
 Set-Filter ''
 XCheck 'Find cleared: the same rows again, not built afresh' ($lvPool.Items.Count -eq $all0 -and [object]::ReferenceEquals($script:ItemById[$hidden], $it) -and $script:PoolBuilds -eq $b0 + 1)
