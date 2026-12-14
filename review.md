@@ -1,13 +1,26 @@
 # Code review: Asset Tagging Station (`asset-tagger-main/`)
 
-Reviewed: commit `ea4c071` ("Add files via upload"), 99 files, about 33.5k lines.
+Reviewed: commit `ea4c071` ("Add files via upload"), 99 files, about 33.5k lines. The fixes are on branch `claude/sharp-hamilton-egvzfr`.
+
+## Where things stand
+
+- **Bugs:** all 21 are fixed. #10 (two PCs on a synced folder) is only as fixed as a synced folder allows: keep `data\` on local disk.
+- **Not yet run on Windows.** The fixes were tested under PowerShell 7 on Linux. The UI suites, and anything that needs WinForms, Excel, b-PAC or a printer, have not been run. That includes #16, #17 and Void last. Run the full suite once on the station PC before relying on the changes:
+  `powershell -ExecutionPolicy Bypass -File tests\Run-Tests.ps1`
+- **One behaviour change to check:** the serial prefix fix (#3). A serial scanned with "SN" run straight into it (`SN5CG1234ABC`) now keeps the "SN" unless `SerialPattern` rejects it.
+- **README:** the disagreements listed below are fixed, apart from splitting it into an operator guide and a developer guide.
+- **Speed:** done. See the table under Speed.
+- **Still open:** everything under Improvements, and the three larger pieces of work under Gaps to plan for:
+  - an asset audit;
+  - devices that aren't Chromebooks;
+  - running on Linux or a Chromebook.
 
 ## How this was reviewed
 
 - **Read closely:** `Scan-And-Print.ps1`, `lib/station/01-Config`, `02-Records`, `04-Devices` (replacement labels, reassign, untag, students, schools), `05-Backup`, `06-AssetImport`, `07-Printing`, `08-WindowBase` (station lock), `14-Tagging` (the scan → print → record path), the sign-in and update parts of `17-Google`, `lib/Avery-Engine.ps1` (the sheet queue), the trust setup in `lib/Dymo-Engine.ps1`, the `.cmd` launchers, `tools/Start-Demo.ps1`, and all of `enroll-stick/`.
 - **Pattern searches only:** the rest of the UI modules (`09`–`13`, `15`, `16`, `18`–`22`), `03-OldList`, the Avery designer and the label preview. These got searches for specific risky patterns, not a line-by-line read.
 - **Documentation:** the station's `README.md` (all 2,263 lines) and the first part of the enroll-stick README. Findings were checked against what the README says the app should do. Where the README already documents a behaviour as intended, the finding was downgraded or reworded. Where the README makes a promise the code doesn't keep, that is noted. `Help.html` was not read.
-- **Tests:** the enroll-stick Python tests pass (`pytest`: 60 passed). The PowerShell suites (`tests/Run-Tests.ps1`) need Windows, WinForms and b-PAC, so they were **not run**. Every PowerShell finding below comes from reading the code. The fixes since then were checked by running the logic parts of the regression tests (`AveryQueueTest`, `SerialPrefixTest`, `RecordSafetyTest`, and the non-UI parts of `StudentTest` and `AssetTagTest`) under PowerShell 7 on Linux. The UI suites and anything that needs WinForms, Excel or a printer still need a Windows run.
+- **Tests:** the enroll-stick Python tests pass (`pytest`: 60 passed at the first review, 61 after the fixes). The PowerShell suites (`tests/Run-Tests.ps1`) need Windows, WinForms and b-PAC, so they were **not run**. Every PowerShell finding below comes from reading the code. The fixes since then were checked by running the logic parts of the regression tests (`AveryQueueTest`, `SerialPrefixTest`, `RecordSafetyTest`, and the non-UI parts of `StudentTest` and `AssetTagTest`) under PowerShell 7 on Linux. The UI suites and anything that needs WinForms, Excel or a printer still need a Windows run.
 - **Final pass:** every change made since the first review was re-read. So were the paths that run after every scan, for every row of the list, or on every keystroke: list building, the counter line, the student box, and the reads of `issues.csv`. Each speed-up was compared with the old code on a 10,000-device data set (see Speed). That pass found #20 and #21.
 
 Overall the code is careful. It is defensive and well commented, and the main design is sound: an append-only log that is replayed at startup, printing before recording, a lock for a single station, a test sandbox, and PKCE + DPAPI for Google sign-in. Most findings are edge cases in error paths, where the in-memory state, the log and the physical labels can drift apart.
@@ -43,6 +56,7 @@ Every entry in `StripPrefixes` is applied in turn, and the list includes the bar
 - a serial that really starts with `SN` (for example `SNX12345`) becomes `X12345`;
 - `S/N: SN12345` loses both prefixes and becomes `12345`.
 **Status: fixed.** At most one prefix (the longest) comes off; a prefix run straight into the serial only comes off when the full value fails `SerialPattern` and the rest matches it. README updated. Covered by `tests/regression/SerialPrefixTest.ps1`.
+*Behaviour change to check:* with the current loose `SerialPattern`, a scan like `SN5CG1234ABC` now keeps the "SN". HP box barcodes are expected to hold just the serial, so this shouldn't matter. If the scanner does send "SN" with no gap, set a tighter `SerialPattern` (for example `^[A-Z0-9]{10}$`) and it is stripped again.
 
 The shortened value still passes `SerialPattern`, so the wrong serial is printed and recorded. Nothing looks wrong.
 *Fix:* strip at most **one** prefix, the longest that matches. Only strip a bare `SN` or `S/N` when a separator follows it (`:`, space, `#`) or when what's left still matches the pattern *and* the full value doesn't. Add a regression test for a serial beginning with `SN`.
@@ -128,7 +142,7 @@ There are 18 places that call `[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ
 `Scan-And-Print.ps1` (`$b.Name -eq "$($cfg.SerialBarcodeObjectName)"`). When the tested `.lbx` uses different names, the serial barcode is sized with the asset-ID sample. Use `Find-ObjectByRole` on the tested template's own names.
 
 **17. `Invoke-TagScan` doesn't stop a scan while a hand-typed serial is being confirmed.**
-**Status: fixed.** The flag is now cleared in a `finally` around `Invoke-Scan`.
+**Status: fixed.** The flag is now cleared in a `finally` around `Invoke-Scan`. Not run here: it needs Windows.
 This is a UX note, not a confirmed bug: `Confirm-TypedSerial` is modal, so it's fine as written. But `$script:LastEntryTyped` is a module-level flag set in the KeyDown handler and cleared after `Invoke-Scan`. If an exception escapes `Invoke-Scan`, the flag stays `$true` and the next *scanned* serial is treated as typed. Clear it in a `finally`.
 
 ### Enroll stick (`enroll-stick/`)
@@ -179,7 +193,7 @@ Measured with a 10,000-ID pool, 6,000 tagged, 3,500 out with students, 2,000 wai
 | Typing a name in a student box (`Resolve-StudentText`, per keystroke) | ~240 ms | 5-7 ms |
 | Opening a student box (`Get-StudentSuggestions`) | ~260 ms | ~15 ms (kept until the roster changes) |
 | A student's devices (`Get-StudentDevices`, every hand-out and check-in) | 14-43 ms | 0.6-2 ms |
-| Reading `issues.csv` again (right-click, banner, Live hand-outs, history), 20,000 rows | ~200 ms every time | ~10 ms (only new rows are parsed) |
+| Reading `issues.csv` again (right-click, banner, Live hand-outs, history), 20,000 rows | ~200 ms every time | ~10 ms (only new rows are parsed). The first read at start-up is about 80 ms slower. |
 | Building the list, 10,000 rows | 1.5 s | 0.8-0.95 s |
 | Showing it again (`Build-PoolView -Reuse`, Find cleared, leaving Manage) | 150 ms | 8 ms |
 | Each Find keystroke (two rebuilds) | 250 ms | 22 ms |
